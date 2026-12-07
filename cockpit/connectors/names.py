@@ -6,29 +6,34 @@ Nachtlauf Name und Status direkt aus der Kampagnenverwaltung und schreibt sie au
 """
 from __future__ import annotations
 
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from ..models import AdGroupDaily, CampaignDaily
 
 
 def sync_campaigns(session: Session, platform: str, campaigns: dict[str, dict[str, str]]) -> int:
-    """campaigns: {campaign_id: {"name": ..., "status": ..., "bidding_strategy": ... (optional)}}.
-    Gibt die Zahl der Kampagnen zurück, deren Name, Status oder Strategie sich geändert hat."""
+    """campaigns: {campaign_id: {"name": ..., "status": ..., "bidding_strategy": ... (optional),
+    "end_date": "YYYY-MM-DD" oder "" (optional), "end_date_source": ... (optional)}}.
+    end_date wird nur gesetzt, wenn der Schlüssel vorhanden ist; "" löscht ein früheres Enddatum.
+    Gibt die Zahl der Kampagnen zurück, bei denen sich etwas geändert hat."""
     changed = 0
     for cid, info in campaigns.items():
         cid = str(cid)
         values = {k: v for k, v in (("campaign_name", info.get("name")), ("status", info.get("status")), ("bidding_strategy", info.get("bidding_strategy"))) if v}
+        if "end_date" in info:
+            values["end_date"] = info.get("end_date") or ""
+            values["end_date_source"] = info.get("end_date_source") or ""
         if not values:
             continue
+        differs = None
+        for col, val in values.items():
+            cond = func.coalesce(getattr(CampaignDaily, col), "") != val  # neue Spalten sind in Altzeilen NULL
+            differs = cond if differs is None else (differs | cond)
         res = session.execute(
             update(CampaignDaily)
             .where(CampaignDaily.platform == platform, CampaignDaily.campaign_id == cid)
-            .where(
-                (CampaignDaily.campaign_name != values.get("campaign_name", CampaignDaily.campaign_name))
-                | (CampaignDaily.status != values.get("status", CampaignDaily.status))
-                | (CampaignDaily.bidding_strategy != values.get("bidding_strategy", CampaignDaily.bidding_strategy))
-            )
+            .where(differs)
             .values(**values)
         )
         if info.get("name"):

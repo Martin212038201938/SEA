@@ -152,14 +152,18 @@ def evaluate(session: Session, day: dt.date, platform: str = "google") -> list[d
             try:
                 ed = dt.date.fromisoformat(end_date)
                 if 0 <= (ed - day).days <= t["campaign_end_within_days"]:
+                    source = (rows[-1].end_date_source or "").strip()  # Microsoft-Suche: Datum hängt an der Anzeigengruppe
+                    message = "Das Enddatum liegt innerhalb der nächsten zwei Wochen. Entfernen oder bewusst bestätigen."
+                    if source:
+                        message = f"{source} endet am {ed.strftime('%d.%m.%Y')} (Enddatum liegt bei Microsoft-Suchkampagnen an der Anzeigengruppe). Verlängern oder bewusst bestätigen."
                     found.append(
                         dict(
                             rule="campaign_end",
                             key=cid,
                             severity="kritisch",
                             title=f"Kampagne „{name}“ endet am {ed.strftime('%d.%m.%Y')}",
-                            message="Das Enddatum liegt innerhalb der nächsten zwei Wochen. Entfernen oder bewusst bestätigen.",
-                            payload={"campaign_id": cid, "end_date": end_date},
+                            message=message,
+                            payload={"campaign_id": cid, "end_date": end_date, "end_date_source": source},
                         )
                     )
             except ValueError:

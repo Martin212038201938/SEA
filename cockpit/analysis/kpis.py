@@ -153,6 +153,7 @@ def campaigns(session: Session, start: dt.date, end: dt.date, platform: str = "a
             func.max(CampaignDaily.bidding_strategy).label("bidding_strategy"),
             func.max(CampaignDaily.budget_amount).label("budget_amount"),
             func.max(CampaignDaily.end_date).label("end_date"),
+            func.max(CampaignDaily.end_date_source).label("end_date_source"),
             *_sum_cols(CampaignDaily),
         )
         .where(_scope_filter(CampaignDaily, platform, start, end))
@@ -168,6 +169,7 @@ def campaigns(session: Session, start: dt.date, end: dt.date, platform: str = "a
             "bidding_strategy": r.bidding_strategy,
             "budget_amount": r.budget_amount,
             "end_date": r.end_date,
+            "end_date_source": r.end_date_source or "",
             **_metrics(r),
         }
         for r in session.execute(stmt).all()

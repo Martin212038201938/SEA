@@ -198,3 +198,64 @@ def test_alerts_reported_once_while_ongoing(session):
     g = session.query(Alert).filter_by(platform="google", rule="r").one()
     assert g.date == dt.date(2026, 10, 1) and g.last_seen == dt.date(2026, 10, 3)
     session.rollback()
+
+
+def _ms_date(y, m, d):
+    from types import SimpleNamespace
+    return SimpleNamespace(Year=y, Month=m, Day=d)
+
+
+def test_ms_effective_end_date():
+    from types import SimpleNamespace as NS
+    from cockpit.connectors.microsoft_ads import effective_end_date
+
+    camp = NS(Id=524628300, UseCampaignLevelDates=False, EndDate=None)
+    active = NS(Id=1322715491284569, Name="Anzeigengruppe 1", Status="Active", EndDate=_ms_date(2027, 1, 8))
+    paused = NS(Id=2, Name="Alt", Status="Paused", EndDate=_ms_date(2026, 12, 1))
+    # ohne Kampagnendatum: aktive Anzeigengruppe zählt, pausierte mit früherem Datum nicht
+    assert effective_end_date(camp, [active, paused]) == ("2027-01-08", "Anzeigengruppe „Anzeigengruppe 1“")
+    # spätestes Datum der aktiven Anzeigengruppen
+    later = NS(Id=3, Name="Gruppe 2", Status="Active", EndDate=_ms_date(2027, 3, 31))
+    assert effective_end_date(camp, [active, later])[0] == "2027-03-31"
+    # eine aktive Anzeigengruppe ohne Enddatum → läuft unbegrenzt
+    open_ended = NS(Id=4, Name="Offen", Status="Active", EndDate=None)
+    assert effective_end_date(camp, [active, open_ended]) == ("", "")
+    # keine aktive Anzeigengruppe → leer
+    assert effective_end_date(camp, [paused]) == ("", "")
+    # UseCampaignLevelDates → Kampagnendatum gilt, Anzeigengruppen egal
+    camp_level = NS(Id=5, UseCampaignLevelDates=True, EndDate=_ms_date(2026, 12, 20))
+    assert effective_end_date(camp_level, [active]) == ("2026-12-20", "")
+
+
+def test_campaign_end_alarm_microsoft_and_google(session):
+    import datetime as dt
+
+    from cockpit.analysis import anomalies
+    from cockpit.connectors import names
+    from cockpit.models import CampaignDaily
+
+    day = dt.date(2026, 12, 28)
+    for i in range(3):
+        d = day - dt.timedelta(days=i)
+        session.add(CampaignDaily(date=d, platform="microsoft", campaign_id="ms-end", campaign_name="MS Ads Bing_Search-1", status="Active", clicks=1, cost=2.0, impressions=10))
+        session.add(CampaignDaily(date=d, platform="google", campaign_id="g-end", campaign_name="Website traffic-Search-1", status="ENABLED", clicks=1, cost=2.0, impressions=10, end_date="2027-01-05"))
+    session.flush()
+    names.sync_campaigns(session, "microsoft", {"ms-end": {"name": "MS Ads Bing_Search-1", "status": "Active", "end_date": "2027-01-08", "end_date_source": "Anzeigengruppe „Anzeigengruppe 1“"}})
+    session.flush()
+    assert {r.end_date for r in session.query(CampaignDaily).filter_by(campaign_id="ms-end")} == {"2027-01-08"}
+
+    ms = [a for a in anomalies.evaluate(session, day, "microsoft") if a["rule"] == "campaign_end"]
+    assert len(ms) == 1  # 11 Tage vor Ende, Schwelle 14
+    assert ms[0]["title"] == "Kampagne „MS Ads Bing_Search-1“ endet am 08.01.2027"
+    assert ms[0]["message"].startswith("Anzeigengruppe „Anzeigengruppe 1“ endet am 08.01.2027")
+    # außerhalb der Schwelle: kein Alarm
+    assert not [a for a in anomalies.evaluate(session, day - dt.timedelta(days=4), "microsoft") if a["rule"] == "campaign_end"]
+
+    g = [a for a in anomalies.evaluate(session, day, "google") if a["rule"] == "campaign_end"]
+    assert len(g) == 1 and g[0]["message"] == "Das Enddatum liegt innerhalb der nächsten zwei Wochen. Entfernen oder bewusst bestätigen."
+
+    # Enddatum fällt weg (z. B. Anzeigengruppe ohne Ende) → Feld wird geleert
+    names.sync_campaigns(session, "microsoft", {"ms-end": {"end_date": "", "end_date_source": ""}})
+    session.flush()
+    assert {r.end_date for r in session.query(CampaignDaily).filter_by(campaign_id="ms-end")} == {""}
+    session.rollback()

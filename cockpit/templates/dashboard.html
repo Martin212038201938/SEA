@@ -43,7 +43,7 @@
     <table>
       <tr><th>Kampagne</th><th>Strategie</th><th class="num">Kosten</th><th class="num">Klicks</th><th class="num">CPC</th><th class="num">Conv.</th><th class="num">CPL</th></tr>
       {% for c in campaigns %}
-      <tr><td>{{ c.platform | pf }} {{ c.campaign_name }}<div class="small muted">{{ c.status }} · Budget {{ c.budget_amount | eur }}/Tag{% if c.end_date and c.end_date != '2037-12-30' %} · Ende {{ c.end_date }}{% endif %}</div></td><td class="small">{{ c.bidding_strategy }}</td><td class="num">{{ c.cost | eur }}</td><td class="num">{{ c.clicks }}</td><td class="num">{{ c.avg_cpc | eur }}</td><td class="num">{{ c.conversions | num(1) }}</td><td class="num">{{ c.cpl | eur }}</td></tr>
+      <tr><td>{{ c.platform | pf }} {{ c.campaign_name }}<div class="small muted">{{ c.status }} · Budget {{ c.budget_amount | eur }}/Tag{% if c.end_date and c.end_date != '2037-12-30' %} · Ende {{ c.end_date }}{% if c.end_date_source %} ({{ c.end_date_source }}){% endif %}{% endif %}</div></td><td class="small">{{ c.bidding_strategy }}</td><td class="num">{{ c.cost | eur }}</td><td class="num">{{ c.clicks }}</td><td class="num">{{ c.avg_cpc | eur }}</td><td class="num">{{ c.conversions | num(1) }}</td><td class="num">{{ c.cpl | eur }}</td></tr>
       {% else %}<tr><td colspan="7" class="muted">Noch keine Kampagnendaten. Admin → Nightly-Job starten oder Demo-Daten einspielen.</td></tr>{% endfor %}
     </table>
   </div>

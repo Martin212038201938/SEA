@@ -56,6 +56,8 @@ class CampaignDaily(Base, MetricsMixin):
     bidding_strategy: Mapped[str] = mapped_column(String(64), default="")
     budget_amount: Mapped[float] = mapped_column(Float, default=0.0)
     end_date: Mapped[str] = mapped_column(String(16), default="")
+    # woher das Enddatum stammt, wenn nicht von der Kampagne selbst (Microsoft-Suche: „Anzeigengruppe 1“); sonst leer
+    end_date_source: Mapped[str] = mapped_column(String(255), default="")
     search_impression_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     search_budget_lost_is: Mapped[float | None] = mapped_column(Float, nullable=True)
     search_rank_lost_is: Mapped[float | None] = mapped_column(Float, nullable=True)

@@ -165,9 +165,42 @@ def _d(v: str) -> dt.date:
     raise ValueError(f"Unbekanntes Datum: {v}")
 
 
+def _ms_date(d: Any) -> dt.date | None:
+    """Microsoft-Date-Objekt (Day/Month/Year) oder None."""
+    try:
+        if d is None or not getattr(d, "Year", None):
+            return None
+        return dt.date(int(d.Year), int(d.Month), int(d.Day))
+    except (TypeError, ValueError):
+        return None
+
+
+def effective_end_date(campaign: Any, ad_groups: list[Any]) -> tuple[str, str]:
+    """Maßgebliches Enddatum einer Microsoft-Kampagne als ("YYYY-MM-DD" | "", Quelle).
+
+    Bei Suchkampagnen hängt das Datum an der Anzeigengruppe (AdGroup.EndDate, Ende inklusive); Campaign.EndDate
+    gilt nur, wenn Campaign.UseCampaignLevelDates gesetzt ist (heute nur Zielgruppenkampagnen).
+    - UseCampaignLevelDates = true → Campaign.EndDate (Quelle "")
+    - sonst spätestes EndDate der aktiven Anzeigengruppen (Quelle = Name dieser Anzeigengruppe)
+    - eine aktive Anzeigengruppe ohne EndDate → kein Enddatum (läuft unbegrenzt)
+    - keine aktive Anzeigengruppe → kein Enddatum
+    """
+    if bool(getattr(campaign, "UseCampaignLevelDates", False)):
+        ed = _ms_date(getattr(campaign, "EndDate", None))
+        return (ed.isoformat() if ed else "", "")
+    active = [g for g in ad_groups if str(getattr(g, "Status", "") or "") == "Active"]
+    if not active:
+        return ("", "")
+    dated = [(_ms_date(getattr(g, "EndDate", None)), g) for g in active]
+    if any(d is None for d, _ in dated):
+        return ("", "")
+    d, g = max(dated, key=lambda x: x[0])
+    return (d.isoformat(), f"Anzeigengruppe „{getattr(g, 'Name', '') or getattr(g, 'Id', '')}“")
+
+
 def sync_campaign_names(session: Session, auth=None) -> int:
-    """Name, Status und Gebotsstrategie aller Kampagnen aus der Kampagnenverwaltung lesen (auch pausierte ohne
-    Impressionen) und auf die gespeicherte Historie übertragen."""
+    """Name, Status, Gebotsstrategie und maßgebliches Enddatum aller Kampagnen aus der Kampagnenverwaltung lesen
+    (auch pausierte ohne Impressionen) und auf die gespeicherte Historie übertragen."""
     _sdk()
     from bingads.service_client import ServiceClient
 
@@ -177,7 +210,14 @@ def sync_campaign_names(session: Session, auth=None) -> int:
     info: dict[str, dict[str, str]] = {}
     for c in items:
         scheme = getattr(c, "BiddingScheme", None)
-        info[str(c.Id)] = {"name": c.Name or "", "status": str(c.Status or ""), "bidding_strategy": str(getattr(scheme, "Type", "") or "")}
+        entry = {"name": c.Name or "", "status": str(c.Status or ""), "bidding_strategy": str(getattr(scheme, "Type", "") or "")}
+        try:
+            groups_resp = client.GetAdGroupsByCampaignId(CampaignId=c.Id)
+            groups = getattr(groups_resp, "AdGroup", None) or []
+            entry["end_date"], entry["end_date_source"] = effective_end_date(c, list(groups))
+        except Exception as exc:  # Enddatum ist ein Zusatz: Fehler hier dürfen den Namensabgleich nicht verhindern
+            log.warning("microsoft Anzeigengruppen für Kampagne %s nicht lesbar: %s", c.Id, exc)
+        info[str(c.Id)] = entry
     return names.sync_campaigns(session, PLATFORM, info)
 
 
