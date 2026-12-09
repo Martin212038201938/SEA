@@ -14,6 +14,7 @@ import markdown as md_lib
 from markupsafe import Markup
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
@@ -504,7 +505,9 @@ async def api_chat(request: Request, user: str = Depends(current_user_api), sess
     page = body.get("page") if isinstance(body.get("page"), dict) else None
     if page:
         page = {"path": str(page.get("path") or "/")[:200], "query": {str(k)[:40]: str(v)[:120] for k, v in (page.get("query") or {}).items()} if isinstance(page.get("query"), dict) else {}}
-    result = chat_mod.ask(session, user, thread, question, page, memory=body.get("memory", True) is not False, files=images)
+    request_id = str(body.get("request_id") or "")[:64] or None
+    # im Threadpool, damit der Server (und ein Stopp-Klick) während des Modellaufrufs erreichbar bleibt
+    result = await run_in_threadpool(chat_mod.ask, session, user, thread, question, page, memory=body.get("memory", True) is not False, files=images, request_id=request_id)
     result["answer_html"] = md(result["answer"])
     return JSONResponse(result)
 
@@ -538,6 +541,14 @@ def api_chat_image(thread: str, name: str, user: str = Depends(current_user_api)
         media = {".pdf": "application/pdf", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".csv": "text/csv"}[p.suffix]
         return FileResponse(p, media_type=media, filename=original, headers={"Cache-Control": "private, max-age=86400"})
     return FileResponse(p, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.post("/api/chat/cancel")
+async def api_chat_cancel(request: Request, user: str = Depends(current_user_api)):
+    """Laufende Antwort abbrechen (Stopp-Button). Nur eigene Anfragen."""
+    body = await _json_body(request)
+    ok = chat_mod.cancel(str(body.get("request_id") or "")[:64], user)
+    return JSONResponse({"cancelled": ok})
 
 
 @app.get("/api/chat/history")

@@ -7,6 +7,7 @@ Zahlen gelten. Die Werkzeuge bleiben verfügbar, um tiefer zu graben.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from sqlalchemy import select
@@ -27,6 +28,33 @@ def history(session: Session, thread_id: str, limit: int = HISTORY_LIMIT) -> lis
     return list(reversed(rows))
 
 
+# Abbruch laufender Antworten (Stopp-Button). Der Server läuft als ein Prozess; die Anfrage selbst läuft in einem
+# Thread des Threadpools, deshalb genügt eine Menge im Speicher. Ein laufender Modellaufruf wird nicht unterbrochen,
+# aber vor jedem Werkzeug und vor dem Speichern geprüft: die Antwort wird dann verworfen.
+_CANCEL_LOCK = threading.Lock()
+_ACTIVE: dict[str, str] = {}  # request_id -> user
+_CANCELLED: set[str] = set()
+
+
+class ChatCancelled(Exception):
+    pass
+
+
+def cancel(request_id: str, user: str) -> bool:
+    with _CANCEL_LOCK:
+        if _ACTIVE.get(request_id) != user:
+            return False
+        _CANCELLED.add(request_id)
+        return True
+
+
+def _cancelled(request_id: str | None) -> bool:
+    if not request_id:
+        return False
+    with _CANCEL_LOCK:
+        return request_id in _CANCELLED
+
+
 def _is_model_missing(exc: Exception) -> bool:
     s = str(exc).lower()
     return "model" in s and ("not_found" in s or "not found" in s or "does not exist" in s)
@@ -37,7 +65,20 @@ def _with_attachment_note(m: ChatMessage) -> str:
     return f"{notes} {m.content}".strip() if notes else m.content
 
 
-def ask(session: Session, user: str, thread_id: str, question: str, page: dict[str, Any] | None = None, memory: bool = True, images: list[dict[str, Any]] | None = None, files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def ask(session: Session, user: str, thread_id: str, question: str, page: dict[str, Any] | None = None, memory: bool = True, images: list[dict[str, Any]] | None = None, files: list[dict[str, Any]] | None = None, request_id: str | None = None) -> dict[str, Any]:
+    if request_id:
+        with _CANCEL_LOCK:
+            _ACTIVE[request_id] = user
+    try:
+        return _ask(session, user, thread_id, question, page, memory, images, files, request_id)
+    finally:
+        if request_id:
+            with _CANCEL_LOCK:
+                _ACTIVE.pop(request_id, None)
+                _CANCELLED.discard(request_id)
+
+
+def _ask(session: Session, user: str, thread_id: str, question: str, page: dict[str, Any] | None, memory: bool, images: list[dict[str, Any]] | None, files: list[dict[str, Any]] | None, request_id: str | None) -> dict[str, Any]:
     """page = {"path": "/suchbegriffe", "query": {"days": "28", "waste": "1"}} (vom Panel) oder None (große Chat-Seite).
     files (früher images) = geprüfte Anhänge aus attachments.decode(); sie gehen nur mit dieser Frage ans Modell,
     später liest der Analyst sie bei Bedarf mit read_chat_file."""
@@ -48,7 +89,7 @@ def ask(session: Session, user: str, thread_id: str, question: str, page: dict[s
         question = "Was siehst du auf dem Screenshot, und was bedeutet es für unsere Kampagnen?" if only_images else "Was steht in der Datei, und was bedeutet es für unsere Kampagnen?"
     current = ChatMessage(thread_id=thread_id, user=user, role="user", content=question, attachments=stored or None)
     session.add(current)
-    session.flush()
+    session.commit()  # Frage sofort festschreiben; die Datenbank bleibt während des Modellaufrufs frei
     # ältere Nachrichten: Anhänge nur als Hinweis; die aktuelle bekommt die Anhänge selbst (unten)
     msgs = [{"role": m.role, "content": _with_attachment_note(m) if (m.role == "user" and m.id != current.id) else m.content} for m in history(session, thread_id) if m.role in ("user", "assistant")]
     if not msgs or msgs[-1]["role"] != "user":
@@ -91,11 +132,14 @@ def ask(session: Session, user: str, thread_id: str, question: str, page: dict[s
             log.exception("Seitenkontext fehlgeschlagen")
 
     def executor(name: str, args: dict[str, Any]):
+        if _cancelled(request_id):
+            raise ChatCancelled()
         if name == "read_chat_file":  # nur Dateien aus diesem Thread
             args = {**(args or {}), "_thread": thread_id}
         return call(session, user, name, args)
 
     model = llm.model_name(chat=True)
+    was_cancelled = False
     try:
         try:
             answer, calls = llm.run_with_tools(system, msgs, openai_tools(True, memory=memory), executor, model=model)
@@ -105,11 +149,19 @@ def ask(session: Session, user: str, thread_id: str, question: str, page: dict[s
             log.warning("Chat-Modell %s nicht verfügbar, Rückfall auf %s", model, llm.model_name())
             model = llm.model_name()
             answer, calls = llm.run_with_tools(system, msgs, openai_tools(True, memory=memory), executor, model=model)
+    except ChatCancelled:
+        answer, calls = "", []
+        was_cancelled = True
     except llm.LLMUnavailable as exc:
         answer, calls = f"Chat nicht verfügbar: {exc}", []
     except Exception as exc:
         log.exception("Chat fehlgeschlagen")
         answer, calls = f"Fehler bei der Anfrage an das Modell: {str(exc)[:300]}", []
+    if was_cancelled or _cancelled(request_id):
+        # abgebrochen: Antwort verwerfen, im Verlauf nur vermerken (Schreibwerkzeuge, die schon liefen, bleiben wirksam)
+        session.add(ChatMessage(thread_id=thread_id, user=user, role="assistant", content="_Abgebrochen._"))
+        session.flush()
+        return {"answer": "_Abgebrochen._", "choices": [], "tool_calls": [], "model": model, "context": context_title, "cancelled": True}
     if "[[MUTTERWITZ]]" in answer:
         answer = answer.replace("[[MUTTERWITZ]]", "").rstrip()
         set_setting(session, joke_key, "1")

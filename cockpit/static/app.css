@@ -160,3 +160,7 @@ form.drop { outline: 2px dashed var(--blau); outline-offset: 2px; }
 .attach-item.doc { display: flex; align-items: center; min-height: 32px; }
 .msg-files { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .35rem; }
 .msg.user .file-chip { background: rgba(255,255,255,.92); }
+
+/* Senden-Button während einer Antwort: Stopp */
+button.stop { background: #CF2E2E !important; border-color: #CF2E2E !important; color: #fff !important; display: inline-flex; align-items: center; gap: .4rem; }
+button.stop::before { content: ""; width: .7em; height: .7em; background: currentColor; border-radius: 2px; display: inline-block; }

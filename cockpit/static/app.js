@@ -88,21 +88,49 @@
     }
     function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
     const att = seaAttach(form, ta);
+    const run = seaBusy(btn);
     form.addEventListener("submit", function (e) {
       e.preventDefault();
+      if (run.busy()) { if (e.submitter === btn) run.stop(); return; }
       const q = ta.value.trim(), files = att.get(), shown = att.shown();
       if (!q && !files.length) return;
       add("user", shownHtml(shown) + esc(q).replace(/\n/g, "<br>"));
-      ta.value = ""; att.clear(); btn.disabled = true;
+      ta.value = ""; att.clear();
       const pending = add("assistant", "<span class='muted'>Analysiere …</span>");
-      fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ question: q, thread, files }) })
+      const job = run.start(() => { pending.innerHTML = ABORTED; });
+      fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", signal: job.ctrl.signal, body: JSON.stringify({ question: q, thread, files, request_id: job.id }) })
         .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(new Error(d.detail || r.status))))
-        .then(d => { pending.innerHTML = d.answer_html || esc(d.answer || ""); if (d.tool_calls && d.tool_calls.length) { const t = document.createElement("div"); t.className = "toolcalls"; t.textContent = "Werkzeuge: " + d.tool_calls.map(x => x.name).join(", "); pending.appendChild(t); } renderChoices(pending, d.choices, q2 => { ta.value = q2; form.requestSubmit(); }); })
-        .catch(err => { pending.innerHTML = "<span class='err'>Fehler: " + esc(String(err)) + "</span>"; })
-        .finally(() => { btn.disabled = false; ta.focus(); });
+        .then(d => { if (d.cancelled) { pending.innerHTML = ABORTED; return; } pending.innerHTML = d.answer_html || esc(d.answer || ""); if (d.tool_calls && d.tool_calls.length) { const t = document.createElement("div"); t.className = "toolcalls"; t.textContent = "Werkzeuge: " + d.tool_calls.map(x => x.name).join(", "); pending.appendChild(t); } renderChoices(pending, d.choices, q2 => { ta.value = q2; form.requestSubmit(); }); })
+        .catch(err => { if (err.name === "AbortError") { pending.innerHTML = ABORTED; return; } pending.innerHTML = "<span class='err'>Fehler: " + esc(String(err)) + "</span>"; })
+        .finally(() => { run.done(); ta.focus(); });
     });
     ta.addEventListener("keydown", function (e) { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") form.requestSubmit(); });
   };
+
+  // Senden-Button wird während einer Antwort zum Stopp-Button. Abbruch: Anfrage im Browser abbrechen und dem Server
+  // melden, damit er die Antwort verwirft (läuft ein Modellaufruf gerade, endet er noch, wird aber nicht gespeichert).
+  function seaBusy(btn) {
+    let state = null;
+    const label = btn.textContent;
+    return {
+      busy: () => !!state,
+      start(onStop) {
+        const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+        state = { id, ctrl: new AbortController(), onStop };
+        btn.classList.add("stop"); btn.textContent = "Stopp"; btn.title = "Antwort abbrechen"; btn.disabled = false;
+        return state;
+      },
+      stop() {
+        if (!state) return;
+        const s = state;
+        fetch("/api/chat/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ request_id: s.id }) }).catch(() => {});
+        s.ctrl.abort();
+        if (s.onStop) s.onStop();
+      },
+      done() { state = null; btn.classList.remove("stop"); btn.textContent = label; btn.title = ""; btn.disabled = false; },
+    };
+  }
+  const ABORTED = "<span class='muted'>Abgebrochen.</span>";
 
   // Anhänge im Chat: Screenshots (Strg+V, Ziehen, Button; im Browser verkleinert) sowie Excel, CSV und PDF.
   const FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf,.xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.csv,text/csv";
@@ -273,15 +301,19 @@
         }).catch(() => {});
     }
     let att = null;
+    const run = seaBusy(btn);
     function send(q) {
+      if (run.busy()) return;
       const files = att ? att.get() : [], shown = att ? att.shown() : [];
       if (!q && !files.length) return;
       add("user", shownHtml(shown) + esc(q).replace(/\n/g, "<br>"));
-      ta.value = ""; if (att) att.clear(); btn.disabled = true;
+      ta.value = ""; if (att) att.clear();
       const pending = add("assistant", "<span class='muted'>" + (files.length ? "Schaue mir den Anhang und die Daten an …" : "Schaue mir die Daten an …") + "</span>");
-      fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ question: q, thread, page: pageInfo(), memory: memToggle ? memToggle.checked : true, files }) })
+      const job = run.start(() => { pending.innerHTML = ABORTED; });
+      fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", signal: job.ctrl.signal, body: JSON.stringify({ question: q, thread, page: pageInfo(), memory: memToggle ? memToggle.checked : true, files, request_id: job.id }) })
         .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(new Error(d.detail || r.status))))
         .then(d => {
+          if (d.cancelled) { pending.innerHTML = ABORTED; return; }
           pending.innerHTML = d.answer_html || esc(d.answer || "");
           const meta = [];
           if (d.tool_calls && d.tool_calls.length) meta.push("Werkzeuge: " + d.tool_calls.map(x => x.name).join(", "));
@@ -290,14 +322,18 @@
           renderChoices(pending, d.choices, send);
           log.scrollTop = log.scrollHeight;
         })
-        .catch(err => { pending.innerHTML = "<span class='err'>Fehler: " + esc(String(err)) + "</span>"; })
-        .finally(() => { btn.disabled = false; ta.focus(); });
+        .catch(err => { if (err.name === "AbortError") { pending.innerHTML = ABORTED; return; } pending.innerHTML = "<span class='err'>Fehler: " + esc(String(err)) + "</span>"; })
+        .finally(() => { run.done(); ta.focus(); });
     }
 
     const title = document.querySelector("main h1");
     if (ctxEl) ctxEl.textContent = "Kontext: " + (title ? title.textContent.trim() : location.pathname);
     att = seaAttach(form, ta);
-    form.addEventListener("submit", e => { e.preventDefault(); send(ta.value.trim()); });
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      if (run.busy()) { if (e.submitter === btn) run.stop(); return; }  // Strg+Enter bricht nicht versehentlich ab
+      send(ta.value.trim());
+    });
     ta.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") form.requestSubmit(); });
     document.getElementById("panel-chips").addEventListener("click", e => { const b = e.target.closest("button[data-q]"); if (b) send(b.dataset.q); });
     document.getElementById("panel-new").addEventListener("click", () => {

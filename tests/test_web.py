@@ -402,3 +402,25 @@ def test_chat_with_files(client, monkeypatch, tmp_path):
     xls = base64.b64encode(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64).decode()
     bad = client.post("/api/chat", json={"question": "x", "thread": "panel-chris", "files": [{"data": xls, "name": "alt.xls"}]})
     assert bad.status_code == 400 and ".xlsx" in bad.json()["detail"]
+
+
+def test_chat_cancel(client, monkeypatch):
+    from cockpit.llm import chat as chat_mod, client as llm
+
+    _login(client)
+
+    def fake_run(system, msgs, tools, executor, model=None, **kw):
+        # während der Antwort klickt der Nutzer auf Stopp; der nächste Werkzeugaufruf bricht ab
+        assert client.post("/api/chat/cancel", json={"request_id": "req-1"}).json()["cancelled"] is True
+        executor("get_overview", {"days": 7})
+        return "sollte nie gespeichert werden", []
+
+    monkeypatch.setattr(llm, "run_with_tools", fake_run)
+    r = client.post("/api/chat", json={"question": "Lange Frage", "thread": "panel-chris", "request_id": "req-1"})
+    assert r.status_code == 200 and r.json()["cancelled"] is True
+    h = client.get("/api/chat/history?thread=panel-chris").json()["messages"]
+    assert h[-2]["text"] == "Lange Frage" and "Abgebrochen" in h[-1]["html"]
+    assert "sollte nie" not in str(h)
+    # fremde oder unbekannte Anfrage lässt sich nicht abbrechen; nach dem Ende ist die Kennung weg
+    assert client.post("/api/chat/cancel", json={"request_id": "req-1"}).json()["cancelled"] is False
+    assert chat_mod.cancel("req-x", "martin") is False
