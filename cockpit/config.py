@@ -82,6 +82,15 @@ class Settings:
     lexoffice_enabled: bool = _bool("LEXOFFICE_ENABLED", False)
     lexoffice_api_key: str = os.getenv("LEXOFFICE_API_KEY", "")
     lexoffice_api_url: str = os.getenv("LEXOFFICE_API_URL", "https://api.lexware.io")
+    # Mail „Angebot angenommen“: Empfänger und Kanäle (Standard: nur Google)
+    revenue_mail_to: list[str] = field(
+        default_factory=lambda: [a.strip() for a in os.getenv("REVENUE_MAIL_TO", "chris@yellow-boat.com").split(",") if a.strip()]
+    )
+    revenue_mail_channels: list[str] = field(
+        default_factory=lambda: [a.strip() for a in os.getenv("REVENUE_MAIL_CHANNELS", "google").split(",") if a.strip()]
+    )
+    # Excel zellgenau beschreiben (braucht Sites.Selected mit Rolle „write“ für die App auf der Site)
+    sea_excel_write: bool = _bool("SEA_EXCEL_WRITE", False)
 
     ms_enabled: bool = _bool("MS_ADS_ENABLED", False)
     ms_developer_token: str = os.getenv("MS_ADS_DEVELOPER_TOKEN", "")

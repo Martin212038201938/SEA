@@ -123,6 +123,10 @@ def cmd_sync_revenue(args):
             sea_excel.pull(s, print, dry_run=args.dry_run)
         if settings.lexoffice_ready:
             lexoffice.pull(s, print, dry_run=args.dry_run)
+        if settings.sea_excel_write and settings.excel_ready:
+            from .connectors import sea_excel_write
+
+            sea_excel_write.push(s, print, dry_run=args.dry_run)
         if args.dry_run:
             s.rollback()
             print("Trockenlauf: nichts gespeichert.")

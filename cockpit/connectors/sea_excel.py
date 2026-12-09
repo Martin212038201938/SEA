@@ -134,6 +134,8 @@ def parse(content: bytes) -> list[dict[str, Any]]:
     order_doc_row = _find(labels, "beleg a")
     final_row = _find(labels, "umsatz final")
     final_doc_row = _find(labels, "beleg b")
+    offer_row = _find(labels, "angebotssumme")
+    offer_doc_row = _find(labels, "angebotsbeleg")
 
     def cell(row: int | None, col: int, sheet=ws) -> Any:
         return sheet.cell(row=row, column=col).value if row else None
@@ -159,6 +161,8 @@ def parse(content: bytes) -> list[dict[str, Any]]:
                 "order_doc": str(cell(order_doc_row, col) or "").strip()[:255],
                 "final_revenue": _num(cell(final_row, col)),
                 "final_doc": str(cell(final_doc_row, col) or "").strip()[:255],
+                "offer_value": _num(cell(offer_row, col)),
+                "offer_doc": str(cell(offer_doc_row, col) or "").strip()[:255],
             }
         )
     return out

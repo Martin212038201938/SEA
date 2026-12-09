@@ -135,11 +135,26 @@ unter Admin nachlesen.
 2. In die .env: `LEXOFFICE_ENABLED=1`, `LEXOFFICE_API_KEY=…` (Basis-URL `https://api.lexware.io` ist Standard).
 3. Prüfen: `python -m cockpit.cli test-connections`, dann `python -m cockpit.cli sync-revenue --dry-run`.
 
-Regeln: Auftragswert = Netto der angenommenen Angebote (oder Angebote mit Folgerechnung). Umsatz = Netto der
+Regeln: Angebotssumme = Netto aller fertiggestellten Angebote (offen, angenommen, abgelehnt). Auftragswert = Netto der angenommenen Angebote (oder Angebote mit Folgerechnung). Umsatz = Netto der
 Rechnungen (offen/bezahlt), die als Folgebeleg am Angebot hängen, minus Gutschriften dazu. Entwürfe, Stornos,
 abgelehnte Angebote und Folgegeschäft ohne Bezug zum Angebot zählen nicht. Lexoffice-Werte haben Vorrang vor Excel
 und Trello; ein fehlgeschlagener oder unvollständiger Abruf senkt keinen Wert. Voraussetzung: Rechnung in Lexoffice
 aus dem Angebot heraus erstellen (Folgebeleg), sonst fehlt die Verknüpfung.
+
+Mail „Neuer Auftrag“: Wird ein Angebot eines Google-Ads-Leads neu angenommen, geht eine Mail an `REVENUE_MAIL_TO`
+(Standard chris@yellow-boat.com), Kanäle über `REVENUE_MAIL_CHANNELS` (Standard google). Jeder Lead wird einmal gemeldet.
+Beim ersten Lauf setzt das Cockpit nur eine Grundlinie: Bereits angenommene Angebote werden nicht nachträglich gemeldet.
+
+## Teil C3: Excel „Conversions SEA“ zellgenau beschreiben
+
+Die App „SEA-Cockpit SharePoint Reader“ hat bisher nur Leserecht auf die Site. Für `SEA_EXCEL_WRITE=1` braucht sie die
+Rolle „write“ (Sites.Selected), z. B. im Graph Explorer:
+`POST https://graph.microsoft.com/v1.0/sites/<Site-ID>/permissions` mit
+`{"roles":["write"],"grantedToIdentities":[{"application":{"id":"<Client-ID>","displayName":"SEA-Cockpit SharePoint Reader"}}]}`
+(oder die bestehende Berechtigung per PATCH auf `roles: ["write"]` ändern). Danach
+`python -m cockpit.cli sync-revenue --dry-run` zeigt jede Zelle, die geschrieben würde.
+Geschrieben werden nur Werte aus Lexoffice und neue Spalten für Ads-Leads; Zellen, die jemand von Hand geändert hat,
+bleiben stehen (Konflikt im Protokoll). Kein Löschen, kein Umsortieren, nie 0 oder leer.
 
 ## Teil D: Bookings-Buchungen per Power Automate
 

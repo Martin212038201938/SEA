@@ -74,11 +74,12 @@ def test_parse_numbers_and_trello_lines():
 def test_evaluate_rules():
     api, calls = fake_api()
     r = lexoffice.evaluate(api, ["AG0042"], K1)
-    assert (r.value, r.revenue) == (7600.0, 7000.0) and r.invoice_docs == ["RE0100", "-GS0001"]
+    assert (r.offer_value, r.value, r.revenue) == (7600.0, 7600.0, 7000.0) and r.invoice_docs == ["RE0100", "-GS0001"]
     r = lexoffice.evaluate(api, ["AG0050"], K1)
     assert (r.value, r.revenue) == (4500.0, 4500.0) and r.invoice_docs == ["RE0101"]  # storniert nicht gezählt
     r = lexoffice.evaluate(api, ["AG0060", "AG0070", "AG0080", "AG9999", "99999999-0000-0000-0000-000000000000"], K1)
-    assert (r.value, r.revenue) == (0.0, 0.0) and len(r.problems) == 5
+    # abgelehnt zählt zur Angebotssumme, nicht zum Auftrag; Entwurf zählt gar nicht; nur echte Fehler sind „problems“
+    assert (r.offer_value, r.value, r.revenue) == (3000.0, 0.0, 0.0) and len(r.problems) == 3 and len(r.notes) == 2
     # Angebots-ID (UUID), wie sie der Angebots-Skill beim Entwurf schreibt
     r = lexoffice.evaluate(api, [Q1], K1)
     assert r.value == 7600.0 and r.quote_docs == ["AG0042"]
@@ -97,9 +98,9 @@ def test_apply_priority_and_no_zero_overwrite(session):
     session.flush()
     api, _ = fake_api()
     st = lexoffice.apply(session, api=api)
-    assert st["gesetzt"] == 2 and lead.value == 7600.0 and lead.revenue == 7000.0 and lead.status == "gewonnen"
+    assert st["gesetzt"] == 3 and lead.offer_value == 7600.0 and lead.value == 7600.0 and lead.revenue == 7000.0 and lead.status == "gewonnen"
     assert lead.value_ref == "lexoffice:A AG0042" and lead.revenue_ref.startswith("lexoffice:B RE0100")
-    assert session.query(RevenueLog).filter_by(lead_id=lead.id).count() == 2
+    assert session.query(RevenueLog).filter_by(lead_id=lead.id).count() == 3
     # zweiter Lauf: nichts zu tun
     assert lexoffice.apply(session, api=api)["unverändert"] >= 1
     # Excel darf Lexoffice-Werte nicht überschreiben
@@ -117,4 +118,112 @@ def test_apply_priority_and_no_zero_overwrite(session):
     assert lead.value == 7600.0 and lead.revenue == 7000.0
     session.delete(lead)
     session.query(sea_excel.SeaRevenue).filter_by(column="Z").delete()
+    session.flush()
+
+
+def test_mail_only_for_new_google_acceptance(session, monkeypatch):
+    from cockpit import config
+    from cockpit.models import Setting
+
+    monkeypatch.setattr(config.settings, "revenue_mail_to", ["chris@example.de"])
+    monkeypatch.setattr(config.settings, "revenue_mail_channels", ["google"])
+    sent = []
+    send = lambda subject, body, to=None: sent.append((subject, body, to)) or True
+    session.query(Setting).filter_by(key=lexoffice.NOTIFY_BASELINE_KEY).delete()
+    old = Lead(source="trello", external_id="lexo-old", created_on=dt.date(2026, 9, 1), company="Altkunde", channel="google",
+               value=5000, value_ref="lexoffice:A AG0001")
+    new = Lead(source="trello", external_id="lexo-new", created_on=dt.date(2026, 11, 19), company="Neukunde", channel="google",
+               click_id_type="gclid", click_id="abc", lexoffice_contact_id=K1, lexoffice_quotes="AG0042")
+    bing = Lead(source="trello", external_id="lexo-bing", created_on=dt.date(2026, 11, 20), company="Bingkunde", channel="microsoft",
+                lexoffice_contact_id=K1, lexoffice_quotes="AG0050")
+    session.add_all([old, new, bing])
+    session.flush()
+    # erster Lauf: Grundlinie, nichts wird verschickt, Altes gilt als gemeldet
+    assert lexoffice.notify_accepted(session, [old], send=send) == 0 and not sent and old.accepted_notified_at is not None
+    api, _ = fake_api()
+    stats = lexoffice.apply(session, api=api)
+    assert {l.company for l in stats["neu_angenommen"]} >= {"Neukunde", "Bingkunde"}
+    assert lexoffice.notify_accepted(session, stats["neu_angenommen"], send=send) == 1
+    assert sent[0][0] == "Neuer Auftrag aus Google Ads: Neukunde" and "7.600,00 €" in sent[0][1] and "Click-ID (gclid)" in sent[0][1]
+    assert sent[0][2] == ["chris@example.de"]
+    # nächster Lauf: nichts Neues, keine Mail
+    stats = lexoffice.apply(session, api=api)
+    assert lexoffice.notify_accepted(session, stats["neu_angenommen"], send=send) == 0 and len(sent) == 1
+    for l in (old, new, bing):
+        session.delete(l)
+    session.flush()
+
+
+class FakeWorkbook:
+    def __init__(self, grid):
+        self.grid, self.sets = grid, []
+
+    def used_values(self):
+        return [list(r) for r in self.grid]
+
+    def set(self, address, value):
+        from openpyxl.utils import column_index_from_string
+        import re as _re
+
+        m = _re.match(r"([A-Z]+)(\d+)", address)
+        col, row = column_index_from_string(m.group(1)), int(m.group(2))
+        while len(self.grid) < row:
+            self.grid.append([None] * len(self.grid[0]))
+        for r in self.grid:
+            while len(r) < col:
+                r.append(None)
+        self.grid[row - 1][col - 1] = value
+        self.sets.append((address, value))
+
+
+def _excel_grid():
+    rows = 22
+    g = [[None, None, None] for _ in range(rows)]
+    labels = {2: "Datum", 6: "Vorname", 8: "Nachname", 10: "E-Mail", 12: "Unternehmen", 18: "Trello-Link", 19: "Status", 20: "Erlös", 21: "Auftragswert (gewonnen)", 22: "Beleg A"}
+    for r, lab in labels.items():
+        g[r - 1][0] = lab
+    # Spalte B: APS (Chris hat Auftragswert von Hand eingetragen), Spalte C: anderer Lead
+    g[1][1], g[9][1], g[11][1], g[17][1], g[20][1] = "2026-10-01", "einkauf@aps.de", "APS", "https://trello.com/c/APS123", 7000
+    g[1][2], g[9][2], g[11][2] = "2026-10-05", "x@other.de", "Other"
+    return g
+
+
+def test_excel_cellwise_rules(session):
+    from cockpit.connectors import sea_excel_write
+    from cockpit.models import ExcelCellWrite
+
+    session.query(ExcelCellWrite).delete()
+    aps = Lead(source="trello", external_id="xl-aps", created_on=dt.date(2026, 10, 1), company="APS", email="einkauf@aps.de", url="https://trello.com/c/APS123",
+               channel="google", offer_value=7600, offer_ref="lexoffice:O AG0042", value=7600, value_ref="lexoffice:A AG0042", revenue=0, revenue_ref="")
+    neu = Lead(source="trello", external_id="xl-neu", created_on=dt.date(2026, 12, 2), name="Anna Maria Muster", company="ASZ Bocholt", email="a@asz.de",
+               url="https://trello.com/c/ASZ999", channel="google")
+    org = Lead(source="trello", external_id="xl-org", created_on=dt.date(2026, 12, 3), company="Organisch GmbH", email="o@org.de", channel="organisch")
+    session.add_all([aps, neu, org])
+    session.flush()
+    wb = FakeWorkbook(_excel_grid())
+    dry = sea_excel_write.apply(session, wb, dry_run=True)
+    assert wb.sets == [] and dry["konflikt"] == 1
+    st = sea_excel_write.apply(session, wb)
+    sets = dict(wb.sets)
+    assert "B21" not in sets and st["konflikt"] == 1  # von Hand eingetragene 7000 bleiben stehen
+    assert sets["B22"] == "AG0042"  # leere Zelle Beleg A wird gefüllt
+    assert sets["A23"] == "Angebotssumme" and sets["B23"] == 7600.0 and sets["A24"] == "Angebotsbeleg"
+    assert "B19" not in sets  # kein Umsatz → Status bleibt leer, nie 0
+    assert sets["D10"] == "a@asz.de" and sets["D6"] == "Anna Maria" and sets["D8"] == "Muster" and sets["D18"] == "https://trello.com/c/ASZ999"
+    assert not any(a.startswith("E") for a in sets)  # organischer Lead bekommt keine Spalte
+    # zweiter Lauf: alles steht, nichts wird geschrieben
+    wb.sets.clear()
+    assert sea_excel_write.apply(session, wb)["geschrieben"] == 0 and wb.sets == []
+    # Lexoffice-Wert ändert sich: eigene Zelle wird nachgezogen, von Hand geänderte nicht
+    aps.offer_value = 8000
+    wb.sets.clear()
+    sea_excel_write.apply(session, wb)
+    assert dict(wb.sets).get("B23") == 8000.0
+    wb.grid[22][1] = 9999  # Chris überschreibt von Hand
+    aps.offer_value = 8100
+    wb.sets.clear()
+    assert sea_excel_write.apply(session, wb)["konflikt"] >= 1 and "B23" not in dict(wb.sets)
+    for l in (aps, neu, org):
+        session.delete(l)
+    session.query(ExcelCellWrite).delete()
     session.flush()
