@@ -463,11 +463,54 @@ def report_detail(rid: int, request: Request, user: str = Depends(current_user),
 
 # ------------------------------------------------------------------ Chat
 
+def _thread_groups(threads: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Seitenleiste wie in gängigen Chat-Apps: Heute, Gestern, Letzte 7 Tage, Letzte 30 Tage, Älter (Ortszeit)."""
+    from zoneinfo import ZoneInfo
+
+    tz, today = ZoneInfo(settings.timezone), today_local()
+    order = ["Heute", "Gestern", "Letzte 7 Tage", "Letzte 30 Tage", "Älter"]
+    groups: dict[str, list[dict]] = {k: [] for k in order}
+    for t in threads:
+        last = t["last"]
+        day = (last.replace(tzinfo=dt.timezone.utc).astimezone(tz).date()) if last else today
+        age = (today - day).days
+        key = "Heute" if age <= 0 else "Gestern" if age == 1 else "Letzte 7 Tage" if age < 7 else "Letzte 30 Tage" if age < 30 else "Älter"
+        groups[key].append(t)
+    return [(k, groups[k]) for k in order if groups[k]]
+
+
+def _safe_back(url: str | None) -> str:
+    """Rücksprung aus der Großansicht: nur relative Pfade im Cockpit, nie /chat selbst."""
+    url = (url or "").strip()
+    if not url.startswith("/") or url.startswith("//") or url.startswith("/chat"):
+        return "/"
+    return url[:500]
+
+
 @app.get("/chat", response_class=HTMLResponse)
 def chat_page(request: Request, user: str = Depends(current_user), session: Session = Depends(get_session)):
-    thread = request.query_params.get("thread") or f"{user}-{today_local().isoformat()}"
-    msgs = chat_mod.history(session, thread, 40)
-    return render(request, "chat.html", user, thread=thread, messages=msgs, llm_ready=settings.openai_ready)
+    """Großansicht: links die bisherigen Gespräche, rechts das gewählte. Ohne thread-Parameter ein neues Gespräch."""
+    requested = request.query_params.get("thread")
+    thread = _own_thread(user, requested) if requested else f"{user}-{uuid.uuid4().hex[:10]}"
+    msgs = chat_mod.history(session, thread, 60)
+    threads = chat_mod.list_threads(session, user)
+    back = _safe_back(request.query_params.get("from"))
+    return render(request, "chat.html", user, thread=thread, messages=msgs, llm_ready=settings.openai_ready, thread_groups=_thread_groups(threads), back=back)
+
+
+@app.get("/api/chat/threads")
+def api_chat_threads(user: str = Depends(current_user_api), session: Session = Depends(get_session)):
+    rows = chat_mod.list_threads(session, user)
+    return JSONResponse({"groups": [{"label": label, "threads": [{"thread": t["thread"], "title": t["title"], "panel": t["panel"]} for t in items]} for label, items in _thread_groups(rows)]})
+
+
+@app.post("/api/chat/thread/delete")
+async def api_chat_thread_delete(request: Request, user: str = Depends(current_user_api), session: Session = Depends(get_session)):
+    body = await _json_body(request)
+    thread = str(body.get("thread") or "")[:64]
+    if _own_thread(user, thread) != thread:
+        raise HTTPException(404)
+    return JSONResponse({"deleted": chat_mod.delete_thread(session, user, thread)})
 
 
 def _own_thread(user: str, thread: str) -> str:

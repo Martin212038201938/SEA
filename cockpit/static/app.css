@@ -164,3 +164,26 @@ form.drop { outline: 2px dashed var(--blau); outline-offset: 2px; }
 /* Senden-Button während einer Antwort: Stopp */
 button.stop { background: #CF2E2E !important; border-color: #CF2E2E !important; color: #fff !important; display: inline-flex; align-items: center; gap: .4rem; }
 button.stop::before { content: ""; width: .7em; height: .7em; background: currentColor; border-radius: 2px; display: inline-block; }
+
+/* Großansicht Chat: Seitenleiste mit Gesprächen */
+.chat-layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 1.4rem; align-items: start; }
+.chat-side { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; border-right: 1px solid var(--line); padding-right: 1rem; }
+.chat-new { display: block; text-align: center; margin-bottom: 1rem; }
+.thread-group { margin-bottom: 1rem; }
+.thread-label { font-size: .75rem; font-weight: 600; color: #6b7590; text-transform: uppercase; letter-spacing: .03em; margin: 0 0 .3rem .4rem; }
+.thread-item { display: flex; align-items: center; border-radius: 6px; }
+.thread-item a { flex: 1; min-width: 0; padding: .4rem .5rem; color: #1b2440; text-decoration: none; font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread-item:hover { background: #eef1f7; }
+.thread-item.active { background: #e3e8f4; }
+.thread-item.active a { font-weight: 600; }
+.thread-del { border: 0; background: transparent; color: #8a93a8; font-size: 1rem; line-height: 1; padding: .2rem .45rem; cursor: pointer; visibility: hidden; }
+.thread-item:hover .thread-del, .thread-item.active .thread-del { visibility: visible; }
+.thread-del:hover { color: #CF2E2E; }
+.chat-main { min-width: 0; }
+.chat-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.chat-top h1 { margin: 0; }
+.chat-main .chat { max-width: none; }
+@media (max-width: 900px) {
+  .chat-layout { grid-template-columns: 1fr; }
+  .chat-side { position: static; max-height: 240px; border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 .8rem; }
+}

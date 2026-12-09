@@ -100,7 +100,7 @@
       const job = run.start(() => { pending.innerHTML = ABORTED; });
       fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", signal: job.ctrl.signal, body: JSON.stringify({ question: q, thread, files, request_id: job.id }) })
         .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(new Error(d.detail || r.status))))
-        .then(d => { if (d.cancelled) { pending.innerHTML = ABORTED; return; } pending.innerHTML = d.answer_html || esc(d.answer || ""); if (d.tool_calls && d.tool_calls.length) { const t = document.createElement("div"); t.className = "toolcalls"; t.textContent = "Werkzeuge: " + d.tool_calls.map(x => x.name).join(", "); pending.appendChild(t); } renderChoices(pending, d.choices, q2 => { ta.value = q2; form.requestSubmit(); }); })
+        .then(d => { if (d.cancelled) { pending.innerHTML = ABORTED; return; } pending.innerHTML = d.answer_html || esc(d.answer || ""); if (d.tool_calls && d.tool_calls.length) { const t = document.createElement("div"); t.className = "toolcalls"; t.textContent = "Werkzeuge: " + d.tool_calls.map(x => x.name).join(", "); pending.appendChild(t); } renderChoices(pending, d.choices, q2 => { ta.value = q2; form.requestSubmit(); }); if (window.seaChatSideRefresh) window.seaChatSideRefresh(); })
         .catch(err => { if (err.name === "AbortError") { pending.innerHTML = ABORTED; return; } pending.innerHTML = "<span class='err'>Fehler: " + esc(String(err)) + "</span>"; })
         .finally(() => { run.done(); ta.focus(); });
     });
@@ -236,6 +236,34 @@
   }
 
 
+  // Großansicht: Seitenleiste mit bisherigen Gesprächen; „Klein“ übergibt das Gespräch ans Panel und springt zurück.
+  window.seaChatSide = function (thread, back) {
+    const nav = document.getElementById("chat-threads");
+    if (!nav) return;
+    const escS = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const from = "&from=" + encodeURIComponent(back || "/");
+    function render(groups) {
+      nav.innerHTML = groups.length ? groups.map(g => '<div class="thread-group"><div class="thread-label">' + escS(g.label) + "</div>" +
+        g.threads.map(t => '<div class="thread-item' + (t.thread === thread ? " active" : "") + '" data-thread="' + escS(t.thread) + '"><a href="/chat?thread=' + encodeURIComponent(t.thread) + from + '" title="' + escS(t.title) + '">' + escS(t.title) + '</a><button type="button" class="thread-del" title="Gespräch löschen" aria-label="Gespräch löschen">×</button></div>').join("") + "</div>").join("")
+        : '<p class="small muted">Noch keine Gespräche.</p>';
+    }
+    window.seaChatSideRefresh = function () {
+      fetch("/api/chat/threads", { credentials: "same-origin" }).then(r => r.json()).then(d => render(d.groups || [])).catch(() => {});
+    };
+    nav.addEventListener("click", e => {
+      const del = e.target.closest(".thread-del");
+      if (!del) return;
+      const item = del.closest(".thread-item"), t = item.dataset.thread;
+      if (!confirm("Dieses Gespräch endgültig löschen?")) return;
+      fetch("/api/chat/thread/delete", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ thread: t }) })
+        .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(() => { if (t === thread) location.href = "/chat?" + from.slice(1); else window.seaChatSideRefresh(); })
+        .catch(() => alert("Löschen fehlgeschlagen"));
+    });
+    const small = document.getElementById("chat-small");
+    if (small) small.addEventListener("click", () => { try { localStorage.setItem("sea-panel-thread", thread); } catch (e) {} });
+  };
+
   // Suchbegriffs-Triage: Entscheidung per Klick, Zeile wird markiert (kein Reload)
   window.seaTriage = function (tableId) {
     const table = document.getElementById(tableId);
@@ -273,7 +301,7 @@
     const memToggle = document.getElementById("panel-memory");
     const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
     let thread = store.get("sea-panel-thread", "panel-" + user);
-    if (!thread.startsWith("panel-" + user)) thread = "panel-" + user;
+    if (!thread.startsWith("panel-" + user) && !thread.startsWith(user + "-")) thread = "panel-" + user;  // auch aus der Großansicht übernommen
 
     function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
     function add(role, html) {
@@ -339,12 +367,13 @@
     document.getElementById("panel-new").addEventListener("click", () => {
       thread = "panel-" + user + "-" + Date.now().toString(36);
       store.set("sea-panel-thread", thread);
-      if (big) big.href = "/chat?thread=" + encodeURIComponent(thread);
+      if (big) big.href = bigHref();
       log.innerHTML = "";
       add("assistant", "<span class='muted small'>Neues Gespräch. Der Kontext ist weiterhin die Seite, die du gerade offen hast.</span>");
     });
     const big = document.getElementById("panel-big");
-    if (big) big.href = "/chat?thread=" + encodeURIComponent(thread);
+    function bigHref() { return "/chat?thread=" + encodeURIComponent(thread) + "&from=" + encodeURIComponent(location.pathname + location.search); }
+    if (big) big.href = bigHref();
     if (memToggle) {
       memToggle.checked = store.get("sea-panel-memory", "1") === "1";
       memToggle.addEventListener("change", () => store.set("sea-panel-memory", memToggle.checked ? "1" : "0"));

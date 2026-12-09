@@ -24,8 +24,51 @@ HISTORY_LIMIT = 24
 
 
 def history(session: Session, thread_id: str, limit: int = HISTORY_LIMIT) -> list[ChatMessage]:
-    rows = session.execute(select(ChatMessage).where(ChatMessage.thread_id == thread_id).order_by(ChatMessage.created_at.desc()).limit(limit)).scalars().all()
+    rows = session.execute(select(ChatMessage).where(ChatMessage.thread_id == thread_id).order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(limit)).scalars().all()
     return list(reversed(rows))
+
+
+def _thread_owned(user: str, thread_id: str) -> bool:
+    return thread_id.startswith(f"{user}-") or thread_id.startswith(f"panel-{user}")
+
+
+def list_threads(session: Session, user: str, limit: int = 200) -> list[dict[str, Any]]:
+    """Gespräche eines Nutzers für die Seitenleiste: Titel = erste Frage, neueste Aktivität zuerst.
+    Panel- und Großansicht-Threads gemeinsam; Threads ohne Nachricht erscheinen nicht."""
+    from sqlalchemy import func
+
+    rows = session.execute(
+        select(ChatMessage.thread_id, func.max(ChatMessage.created_at), func.min(ChatMessage.id), func.count(ChatMessage.id))
+        .where(ChatMessage.user == user, ChatMessage.role.in_(("user", "assistant")))
+        .group_by(ChatMessage.thread_id)
+        .order_by(func.max(ChatMessage.created_at).desc())
+        .limit(limit)
+    ).all()
+    firsts = {}
+    ids = [r[0] for r in rows]
+    if ids:
+        for tid, content in session.execute(
+            select(ChatMessage.thread_id, ChatMessage.content).where(ChatMessage.thread_id.in_(ids), ChatMessage.role == "user").order_by(ChatMessage.id)
+        ):
+            firsts.setdefault(tid, content)
+    out = []
+    for tid, last, _first_id, n in rows:
+        if not _thread_owned(user, tid):
+            continue
+        title = " ".join((firsts.get(tid) or "Gespräch").split())
+        out.append({"thread": tid, "title": title[:80] + ("…" if len(title) > 80 else ""), "last": last, "messages": n, "panel": tid.startswith("panel-")})
+    return out
+
+
+def delete_thread(session: Session, user: str, thread_id: str) -> int:
+    """Gespräch samt Anhängen löschen (nur eigene). Die nächtlichen Tageszusammenfassungen bleiben."""
+    import shutil
+
+    if not _thread_owned(user, thread_id):
+        return 0
+    n = session.query(ChatMessage).filter(ChatMessage.thread_id == thread_id).delete()
+    shutil.rmtree(attachments.UPLOAD_DIR / attachments._safe_thread(thread_id), ignore_errors=True)
+    return n
 
 
 # Abbruch laufender Antworten (Stopp-Button). Der Server läuft als ein Prozess; die Anfrage selbst läuft in einem

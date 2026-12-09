@@ -425,3 +425,41 @@ def test_chat_cancel(client, monkeypatch):
     # fremde oder unbekannte Anfrage lässt sich nicht abbrechen; nach dem Ende ist die Kennung weg
     assert client.post("/api/chat/cancel", json={"request_id": "req-1"}).json()["cancelled"] is False
     assert chat_mod.cancel("req-x", "martin") is False
+
+
+def test_chat_sidebar_threads_and_back(client):
+    import datetime as dt
+
+    from cockpit.db import SessionLocal
+    from cockpit.models import ChatMessage, utcnow
+
+    _login(client)
+    now = utcnow()
+    with SessionLocal() as s:
+        for tid, q, age in [("chris-abc1", "Warum ist der CPC gestiegen?", 0), ("panel-chris-x1", "Suchbegriffe Oktober", 1), ("chris-old9", "Alter Vergleich Q3", 40), ("panel-martin", "Fremdes Gespräch", 0)]:
+            u = tid.split("-")[1] if tid.startswith("panel-") else tid.split("-")[0]
+            t = now - dt.timedelta(days=age)
+            s.add(ChatMessage(thread_id=tid, user=u, role="user", content=q, created_at=t))
+            s.add(ChatMessage(thread_id=tid, user=u, role="assistant", content="Antwort", created_at=t))
+        s.commit()
+
+    groups = client.get("/api/chat/threads").json()["groups"]
+    labels = [g["label"] for g in groups]
+    titles = [t["title"] for g in groups for t in g["threads"]]
+    assert labels[0] == "Heute" and "Älter" in labels
+    assert "Warum ist der CPC gestiegen?" in titles and "Suchbegriffe Oktober" in titles and "Fremdes Gespräch" not in titles
+
+    page = client.get("/chat?thread=chris-abc1&from=/suchbegriffe?days=28").text
+    assert 'class="thread-item active" data-thread="chris-abc1"' in page and "Alter Vergleich Q3" in page
+    assert 'id="chat-small" href="/suchbegriffe?days=28"' in page
+    # Rücksprung nur auf Cockpit-Pfade
+    assert 'id="chat-small" href="/"' in client.get("/chat?from=https://evil.example").text
+    assert 'id="chat-small" href="/"' in client.get("/chat?from=//evil.example").text
+    # ohne thread: neues, leeres Gespräch
+    assert "Fragen in normaler Sprache" in client.get("/chat").text
+
+    # Löschen: eigenes ja, fremdes nein
+    assert client.post("/api/chat/thread/delete", json={"thread": "chris-old9"}).json()["deleted"] == 2
+    assert client.post("/api/chat/thread/delete", json={"thread": "panel-martin"}).status_code == 404
+    titles = [t["title"] for g in client.get("/api/chat/threads").json()["groups"] for t in g["threads"]]
+    assert "Alter Vergleich Q3" not in titles

@@ -1,16 +1,41 @@
 {% extends "base.html" %}
 {% block title %}Chat{% endblock %}
 {% block content %}
-<h1>Chat mit den Daten</h1>
-<p class="sub">Fragen in normaler Sprache; das Modell holt sich die Zahlen aus der Datenbank. Beispiele: „Warum ist der CPC in den letzten 14 Tagen gestiegen?“ · „Welche Suchbegriffe haben im Oktober Geld ohne Conversion gekostet?“ · „Ich habe Vorschlag 3 gestern umgesetzt.“ · „Vergleiche 1.7.–31.8. mit 2.9.–13.10.“</p>
-{% if not llm_ready %}<p class="err">Kein API-Schlüssel für das Sprachmodell gesetzt (ANTHROPIC_API_KEY bzw. OPENAI_API_KEY in der .env). Der Chat antwortet erst danach.</p>{% endif %}
-<div class="chat" id="log">
-  {% for m in messages %}{% if m.role in ("user", "assistant") %}<div class="msg {{ m.role }}">{% if m.role == "assistant" %}{{ m.content | strip_choices | md | safe }}{% else %}{% for e in m.attachments | chat_attachments %}{% if e.kind == "image" %}<img class="msg-img" src="/api/chat/bild/{{ thread }}/{{ e.file }}" alt="Screenshot">{% else %}<div class="msg-files"><a class="file-chip" href="/api/chat/bild/{{ thread }}/{{ e.file }}" download>{{ {"pdf": "PDF", "excel": "Excel", "csv": "CSV"}[e.kind] }} · {{ e.name }}</a></div>{% endif %}{% endfor %}{{ m.content }}{% endif %}</div>{% endif %}{% endfor %}
+<div class="chat-layout">
+  <aside class="chat-side" id="chat-side" aria-label="Bisherige Gespräche">
+    <a class="btn chat-new" href="/chat?from={{ back | urlencode }}">Neuer Chat</a>
+    <nav id="chat-threads">
+      {% for label, items in thread_groups %}
+      <div class="thread-group">
+        <div class="thread-label">{{ label }}</div>
+        {% for t in items %}
+        <div class="thread-item{% if t.thread == thread %} active{% endif %}" data-thread="{{ t.thread }}">
+          <a href="/chat?thread={{ t.thread | urlencode }}&from={{ back | urlencode }}" title="{{ t.title }}">{{ t.title }}</a>
+          <button type="button" class="thread-del" title="Gespräch löschen" aria-label="Gespräch löschen">×</button>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="small muted">Noch keine Gespräche.</p>
+      {% endfor %}
+    </nav>
+  </aside>
+
+  <section class="chat-main">
+    <div class="chat-top">
+      <h1>Chat mit den Daten</h1>
+      <a class="btn secondary small" id="chat-small" href="{{ back }}" title="Zurück zur Seite; das Gespräch läuft im Panel rechts weiter">Klein</a>
+    </div>
+    {% if not messages %}<p class="sub">Fragen in normaler Sprache; das Modell holt sich die Zahlen aus der Datenbank. Beispiele: „Warum ist der CPC in den letzten 14 Tagen gestiegen?“ · „Welche Suchbegriffe haben im Oktober Geld ohne Conversion gekostet?“ · „Ich habe Vorschlag 3 gestern umgesetzt.“ · „Vergleiche 1.7.–31.8. mit 2.9.–13.10.“</p>{% endif %}
+    {% if not llm_ready %}<p class="err">Kein API-Schlüssel für das Sprachmodell gesetzt (ANTHROPIC_API_KEY bzw. OPENAI_API_KEY in der .env). Der Chat antwortet erst danach.</p>{% endif %}
+    <div class="chat" id="log">
+      {% for m in messages %}{% if m.role in ("user", "assistant") %}<div class="msg {{ m.role }}">{% if m.role == "assistant" %}{{ m.content | strip_choices | md | safe }}{% else %}{% for e in m.attachments | chat_attachments %}{% if e.kind == "image" %}<img class="msg-img" src="/api/chat/bild/{{ thread }}/{{ e.file }}" alt="Screenshot">{% else %}<div class="msg-files"><a class="file-chip" href="/api/chat/bild/{{ thread }}/{{ e.file }}" download>{{ {"pdf": "PDF", "excel": "Excel", "csv": "CSV"}[e.kind] }} · {{ e.name }}</a></div>{% endif %}{% endfor %}{{ m.content }}{% endif %}</div>{% endif %}{% endfor %}
+    </div>
+    <form id="chatform" class="chat-form">
+      <textarea placeholder="Frage eingeben … Screenshot mit Strg+V, Excel/PDF per „Datei“ (Strg+Enter sendet)" autofocus></textarea>
+      <button class="btn" type="submit">Senden</button>
+    </form>
+  </section>
 </div>
-<form id="chatform" class="chat-form">
-  <textarea placeholder="Frage eingeben … (Strg+Enter sendet)" autofocus></textarea>
-  <button class="btn" type="submit">Senden</button>
-</form>
-<p class="small muted">Thread: {{ thread }} · <a href="/chat?thread={{ user }}-{{ range(1000, 9999) | random }}">Neuen Thread starten</a></p>
-<script>document.addEventListener("DOMContentLoaded", () => seaChat("chatform", "log", "{{ thread }}"));</script>
+<script>document.addEventListener("DOMContentLoaded", () => { seaChat("chatform", "log", "{{ thread }}"); seaChatSide("{{ thread }}", "{{ back }}"); });</script>
 {% endblock %}
