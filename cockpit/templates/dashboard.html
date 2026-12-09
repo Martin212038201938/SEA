@@ -50,13 +50,18 @@
   <div class="card">
     <h2>Leads im Zeitraum (Wahrheitsebene)</h2>
     <div class="grid tiles">
-      <div class="tile"><div class="label">Leads gesamt</div><div class="value">{{ leads.total }}</div></div>
-      <div class="tile"><div class="label">davon Google</div><div class="value">{{ leads.by_channel.google.leads if leads.by_channel.google else 0 }}</div></div>
-      <div class="tile"><div class="label">Kosten je Google-Lead</div><div class="value">{% if leads.by_channel.google and leads.by_channel.google.leads %}{{ (cmp.current.cost / leads.by_channel.google.leads) | eur }}{% else %}–{% endif %}</div><div class="delta muted">Ads-Kosten / echte Leads mit Kanal Google</div></div>
-      <div class="tile"><div class="label">Gewonnen</div><div class="value">{{ leads.by_channel.values() | map(attribute='gewonnen') | sum }}</div></div>
+      {# Kacheln folgen der Plattform-Auswahl: Kosten der gewählten Plattform / Leads mit diesem Kanal #}
+      {% set lead_channels = ["google", "microsoft"] if platform == "all" else [platform] %}
+      {% set pf_name = "Ads" if platform == "all" else ("Google" if platform == "google" else "Microsoft") %}
+      {% set ns = namespace(leads=0, won=0) %}
+      {% for ch in lead_channels %}{% if leads.by_channel[ch] %}{% set ns.leads = ns.leads + leads.by_channel[ch].leads %}{% set ns.won = ns.won + leads.by_channel[ch].gewonnen %}{% endif %}{% endfor %}
+      <div class="tile"><div class="label">Leads gesamt</div><div class="value">{{ leads.total }}</div><div class="delta muted">alle Kanäle</div></div>
+      <div class="tile"><div class="label">davon {{ pf_name }}</div><div class="value">{{ ns.leads }}</div>{% if platform == "all" %}<div class="delta muted">Google {{ leads.by_channel.google.leads if leads.by_channel.google else 0 }} · Microsoft {{ leads.by_channel.microsoft.leads if leads.by_channel.microsoft else 0 }}</div>{% endif %}</div>
+      <div class="tile"><div class="label">Kosten je {{ pf_name }}-Lead</div><div class="value">{% if ns.leads %}{{ (cmp.current.cost / ns.leads) | eur }}{% else %}–{% endif %}</div><div class="delta muted">{{ pf_name }}-Kosten / echte Leads mit Kanal {{ "Google oder Microsoft" if platform == "all" else pf_name }}</div></div>
+      <div class="tile"><div class="label">Gewonnen über {{ pf_name }}</div><div class="value">{{ ns.won }}</div></div>
     </div>
-    <p class="small muted" style="margin-top:.6rem">Ads-Conversions: {{ cmp.current.conversions | num(1) }} · Leads aus Trello/Bookings/manuell: {{ leads.total }}. Weicht das stark ab, stimmt das Tracking nicht.</p>
-    <h3>Teure Suchbegriffe ohne Conversion</h3>
+    <p class="small muted" style="margin-top:.6rem">{{ pf_name }}-Conversions: {{ cmp.current.conversions | num(1) }} · echte Leads mit Kanal {{ "Google oder Microsoft" if platform == "all" else pf_name }}: {{ ns.leads }} (alle Kanäle: {{ leads.total }}). Weicht das stark ab, stimmt das Tracking oder die Kanalzuordnung nicht.</p>
+    <h3>Teure Suchbegriffe ohne Conversion{% if platform != "all" %} <span class="small muted">({{ pf_name }})</span>{% endif %}</h3>
     <table>
       {% for t in wasted %}<tr><td>{{ t.search_term }}<div class="small muted">{{ t.matched_keyword }} ({{ t.match_type }})</div></td><td class="num">{{ t.cost | eur }}</td><td class="num">{{ t.clicks }} Klicks</td></tr>{% else %}<tr><td class="muted">Keine.</td></tr>{% endfor %}
     </table>

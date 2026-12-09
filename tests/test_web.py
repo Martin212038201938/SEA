@@ -463,3 +463,24 @@ def test_chat_sidebar_threads_and_back(client):
     assert client.post("/api/chat/thread/delete", json={"thread": "panel-martin"}).status_code == 404
     titles = [t["title"] for g in client.get("/api/chat/threads").json()["groups"] for t in g["threads"]]
     assert "Alter Vergleich Q3" not in titles
+
+
+def test_dashboard_leads_follow_platform(client):
+    import datetime as dt
+
+    from cockpit.db import SessionLocal
+    from cockpit.models import Lead
+    from cockpit.util import yesterday
+
+    _login(client)
+    d = yesterday()
+    with SessionLocal() as s:
+        for i, ch in enumerate(["google", "google", "microsoft", "unbekannt"]):
+            s.add(Lead(source="manual", external_id=f"pf-{i}", created_on=d, status="gewonnen" if ch == "microsoft" else "neu", channel=ch))
+        s.commit()
+    ms = client.get("/?days=7&platform=microsoft").text
+    assert "davon Microsoft" in ms and "Kosten je Microsoft-Lead" in ms and "Gewonnen über Microsoft" in ms and "Google-Lead" not in ms
+    g = client.get("/?days=7&platform=google").text
+    assert "davon Google" in g and "Kosten je Google-Lead" in g
+    a = client.get("/?days=7&platform=all").text
+    assert "davon Ads" in a and "Kosten je Ads-Lead" in a
