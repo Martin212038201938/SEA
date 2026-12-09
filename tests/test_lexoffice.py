@@ -177,15 +177,29 @@ class FakeWorkbook:
 
 
 def _excel_grid():
-    rows = 22
-    g = [[None, None, None] for _ in range(rows)]
-    labels = {2: "Datum", 6: "Vorname", 8: "Nachname", 10: "E-Mail", 12: "Unternehmen", 18: "Trello-Link", 19: "Status", 20: "Erlös", 21: "Auftragswert (gewonnen)", 22: "Beleg A"}
-    for r, lab in labels.items():
-        g[r - 1][0] = lab
-    # Spalte B: APS (Chris hat Auftragswert von Hand eingetragen), Spalte C: anderer Lead
-    g[1][1], g[9][1], g[11][1], g[17][1], g[20][1] = "2026-10-01", "einkauf@aps.de", "APS", "https://trello.com/c/APS123", 7000
-    g[1][2], g[9][2], g[11][2] = "2026-10-05", "x@other.de", "Other"
+    """Aufbau wie die echte Datei am 09.12.2026: Felder mit Präfix, Datum als Excel-Seriennummer, „Umsatz“ in Zeile 18."""
+    g = [[None] * 5 for _ in range(19)]
+    g[17][0], g[18][0] = "Umsatz", "Erlös"
+    cols = {
+        1: (46254, "Vorname: Ralf", "Nachname: Bach", "E-Mail: bach@aps-payment.de", "Unternehmen: APS Avia Payment", "Telefon: 0163", "https://trello.com/c/yaC123", 4500, 900),
+        2: (46262, "Vorname: Kevin", "Nachname: Düster", "E-Mail: kevin.duester@deutsche-steinzeug.de", "Unternehmen: Deutsche Steinzeug", "Telefon: 1702", None, None, 0),
+        3: (46272, "Vorname: Kim", "Nachname: Tretter", "E-Mail: ktretter@rajapack.de", "Unternehmen: Rajapack GmbH", None, "https://trello.com/c/OhY999", None, 0),
+        4: (None, None, None, None, None, None, None, None, None),  # Spalte E leer
+    }
+    for c, vals in cols.items():
+        for r, v in zip((2, 4, 6, 8, 10, 12, 16, 18, 19), vals):
+            g[r - 1][c] = v
+    g[11][4] = "Notiz ohne Lead"  # Spalte E nur mit Notiz: gilt als belegt
     return g
+
+
+def test_excel_detect_rows_and_parse_layout():
+    from cockpit.connectors import sea_excel
+
+    g = _excel_grid()
+    assert sea_excel.detect_rows(g) == {"date": 2, "first": 4, "last": 6, "email": 8, "company": 10, "phone": 12, "trello": 16}
+    assert sea_excel.net_row(sea_excel.label_rows(g)) == 18
+    assert sea_excel._date(46254) == dt.date(2026, 8, 20)
 
 
 def test_excel_cellwise_rules(session):
@@ -193,8 +207,8 @@ def test_excel_cellwise_rules(session):
     from cockpit.models import ExcelCellWrite
 
     session.query(ExcelCellWrite).delete()
-    aps = Lead(source="trello", external_id="xl-aps", created_on=dt.date(2026, 10, 1), company="APS", email="einkauf@aps.de", url="https://trello.com/c/APS123",
-               channel="google", offer_value=7600, offer_ref="lexoffice:O AG0042", value=7600, value_ref="lexoffice:A AG0042", revenue=0, revenue_ref="")
+    aps = Lead(source="trello", external_id="xl-aps", created_on=dt.date(2026, 8, 20), company="APS", email="bach@aps-payment.de", url="https://trello.com/c/yaC123",
+               channel="google", offer_value=7600, offer_ref="lexoffice:O AG0042", value=7600, value_ref="lexoffice:A AG0042", revenue=7000, revenue_ref="lexoffice:B RE0100")
     neu = Lead(source="trello", external_id="xl-neu", created_on=dt.date(2026, 12, 2), name="Anna Maria Muster", company="ASZ Bocholt", email="a@asz.de",
                url="https://trello.com/c/ASZ999", channel="google")
     org = Lead(source="trello", external_id="xl-org", created_on=dt.date(2026, 12, 3), company="Organisch GmbH", email="o@org.de", channel="organisch")
@@ -205,24 +219,24 @@ def test_excel_cellwise_rules(session):
     assert wb.sets == [] and dry["konflikt"] == 1
     st = sea_excel_write.apply(session, wb)
     sets = dict(wb.sets)
-    assert "B21" not in sets and st["konflikt"] == 1  # von Hand eingetragene 7000 bleiben stehen
-    assert sets["B22"] == "AG0042"  # leere Zelle Beleg A wird gefüllt
-    assert sets["A23"] == "Angebotssumme" and sets["B23"] == 7600.0 and sets["A24"] == "Angebotsbeleg"
-    assert "B19" not in sets  # kein Umsatz → Status bleibt leer, nie 0
-    assert sets["D10"] == "a@asz.de" and sets["D6"] == "Anna Maria" and sets["D8"] == "Muster" and sets["D18"] == "https://trello.com/c/ASZ999"
-    assert not any(a.startswith("E") for a in sets)  # organischer Lead bekommt keine Spalte
-    # zweiter Lauf: alles steht, nichts wird geschrieben
+    assert "B18" not in sets and st["konflikt"] == 1  # von Hand eingetragene 4500 bleiben stehen (Lexoffice sagt 7000)
+    # vorhandene Spalten B–E werden außer den eigenen Wertezeilen von APS nie angefasst
+    assert not any(a[0] in "CDE" for a in sets)
+    assert sets["A20"] == "Angebotssumme" and sets["B20"] == 7600.0 and sets["A21"] == "Angebotsbeleg" and sets["B21"] == "AG0042"
+    assert sets["A22"] == "Auftragswert (gewonnen)" and sets["B23"] == "AG0042" and sets["A24"] == "Beleg B" and sets["B24"] == "RE0100"
+    # neuer Ads-Lead: erste wirklich leere Spalte F, Felder im Format der Datei
+    assert sets["F8"] == "E-Mail: a@asz.de" and sets["F4"] == "Vorname: Anna Maria" and sets["F6"] == "Nachname: Muster" and sets["F16"] == "https://trello.com/c/ASZ999"
+    assert not any(a.startswith("G") for a in sets)  # organischer Lead bekommt keine Spalte
     wb.sets.clear()
     assert sea_excel_write.apply(session, wb)["geschrieben"] == 0 and wb.sets == []
-    # Lexoffice-Wert ändert sich: eigene Zelle wird nachgezogen, von Hand geänderte nicht
     aps.offer_value = 8000
     wb.sets.clear()
     sea_excel_write.apply(session, wb)
-    assert dict(wb.sets).get("B23") == 8000.0
-    wb.grid[22][1] = 9999  # Chris überschreibt von Hand
+    assert dict(wb.sets).get("B20") == 8000.0
+    wb.grid[19][1] = 9999  # Chris überschreibt von Hand
     aps.offer_value = 8100
     wb.sets.clear()
-    assert sea_excel_write.apply(session, wb)["konflikt"] >= 1 and "B23" not in dict(wb.sets)
+    assert sea_excel_write.apply(session, wb)["konflikt"] >= 1 and "B20" not in dict(wb.sets)
     for l in (aps, neu, org):
         session.delete(l)
     session.query(ExcelCellWrite).delete()

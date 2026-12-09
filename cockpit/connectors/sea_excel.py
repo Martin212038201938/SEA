@@ -1,7 +1,9 @@
 """Excel „Conversions SEA“ (SharePoint) lesen: je Spalte ein Lead aus der Anzeigenwerbung mit Nettoumsatz.
 
-Aufbau (spaltenweise ab B): Zeile 2 Datum, 6 Vorname, 8 Nachname, 10 E-Mail, 12 Unternehmen, 18 Trello-Link,
-Zeile mit Beschriftung „Status“ in Spalte A = Nettoumsatz, Zeile „Erlös“ = Marge (Formel). Dazu die Zeilen, die die
+Aufbau (spaltenweise ab B, ein Lead je Spalte). Die Zeilen werden am Inhalt erkannt, nicht an festen Nummern
+(Stand 09.12.2026: 2 Datum, 4 „Vorname: …“, 6 „Nachname: …“, 8 „E-Mail: …“, 10 „Unternehmen: …“, 12 „Telefon: …“,
+16 Trello-Link). Zeile mit Beschriftung „Umsatz“ (früher „Status“) in Spalte A = Nettoumsatz, Zeile „Erlös“ = Marge
+(Formel). Dazu die Zeilen, die die
 Sales-Assistant-Aufgabe pflegt: „Auftragswert (gewonnen)“ und „Beleg A“ (Schritt A, Karte gewonnen, angenommenes
 Angebot), „Umsatz final (erledigt)“ und „Beleg B“ (Schritt B, Karte erledigt, bezahlte Rechnungen). Alle diese Zeilen
 werden über die Beschriftung in Spalte A gesucht, damit eingefügte Zeilen nichts kaputt machen.
@@ -32,7 +34,48 @@ from ..models import Lead, RevenueLog, SeaRevenue, utcnow
 
 log = logging.getLogger(__name__)
 GRAPH = "https://graph.microsoft.com/v1.0"
-FIELD_ROWS = {"date": 2, "first": 6, "last": 8, "email": 10, "company": 12, "trello": 18}
+FIELD_ROWS = {"date": 2, "first": 4, "last": 6, "email": 8, "company": 10, "phone": 12, "trello": 16}  # Rückfall
+FIELD_PREFIX = {"first": "Vorname", "last": "Nachname", "email": "E-Mail", "company": "Unternehmen", "phone": "Telefon"}
+NET_LABELS = ("umsatz", "status")  # genaue Beschriftung in Spalte A, erste vorhandene gewinnt
+
+
+def _rows_of(grid: list[list[Any]]) -> list[list[Any]]:
+    return [list(r) for r in grid]
+
+
+def detect_rows(grid: list[list[Any]]) -> dict[str, int]:
+    """Zeilennummern (1-basiert) der Lead-Felder am Inhalt erkennen: Präfix „Vorname:“ usw., Trello-Links, Datumswerte.
+    Fehlt ein Feld ganz, gilt der Rückfallwert aus FIELD_ROWS."""
+    score: dict[str, dict[int, int]] = {k: {} for k in FIELD_ROWS}
+    for r, row in enumerate(grid, start=1):
+        for v in row[1:]:
+            if v is None or str(v).strip() == "":
+                continue
+            s = str(v).strip()
+            for key, prefix in FIELD_PREFIX.items():
+                if re.match(rf"{prefix}\s*:", s, re.I) or (key == "email" and re.match(r"email\s*:", s, re.I)):
+                    score[key][r] = score[key].get(r, 0) + 1
+            if "trello.com/c/" in s:
+                score["trello"][r] = score["trello"].get(r, 0) + 1
+            if isinstance(v, (dt.date, dt.datetime)) or (isinstance(v, (int, float)) and 40000 <= v <= 60000 and not isinstance(v, bool)) or re.fullmatch(r"\d{4}-\d{2}-\d{2}.*|\d{1,2}\.\d{1,2}\.\d{4}", s):
+                score["date"][r] = score["date"].get(r, 0) + 1
+    return {k: (max(v, key=v.get) if v else FIELD_ROWS[k]) for k, v in score.items()}
+
+
+def label_rows(grid: list[list[Any]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for r, row in enumerate(grid, start=1):
+        lab = re.sub(r"\s+", " ", str((row[0] if row else None) or "").strip().lower())
+        if lab and lab not in out:
+            out[lab] = r
+    return out
+
+
+def net_row(labels: dict[str, int]) -> int | None:
+    for lab in NET_LABELS:
+        if lab in labels:
+            return labels[lab]
+    return None
 
 
 def _token() -> str:
@@ -86,6 +129,8 @@ def _date(v: Any) -> dt.date | None:
         return v.date()
     if isinstance(v, dt.date):
         return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and 40000 <= v <= 60000:  # Excel-Seriennummer
+        return dt.date(1899, 12, 30) + dt.timedelta(days=int(v))
     s = str(v or "").strip()
     for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%m/%d/%Y"):
         try:
@@ -127,8 +172,10 @@ def parse(content: bytes) -> list[dict[str, Any]]:
 
     ws = load_workbook(io.BytesIO(content), data_only=True).worksheets[0]
     wf = load_workbook(io.BytesIO(content), data_only=False).worksheets[0]
+    grid = [list(r) for r in ws.iter_rows(values_only=True)]
+    rows = detect_rows(grid)
     labels = _label_rows(ws)
-    status_row = labels.get("status")
+    status_row = net_row(labels)
     margin_row = labels.get("erlös") or labels.get("erloes")
     order_row = _find(labels, "auftragswert")
     order_doc_row = _find(labels, "beleg a")
@@ -142,19 +189,19 @@ def parse(content: bytes) -> list[dict[str, Any]]:
 
     out = []
     for col in range(2, ws.max_column + 1):
-        email = _strip_label(ws.cell(row=FIELD_ROWS["email"], column=col).value).lower()
+        email = _strip_label(ws.cell(row=rows["email"], column=col).value).lower()
         if "@" not in email:
             continue
-        name = " ".join(x for x in (_strip_label(ws.cell(row=FIELD_ROWS["first"], column=col).value), _strip_label(ws.cell(row=FIELD_ROWS["last"], column=col).value)) if x)
+        name = " ".join(x for x in (_strip_label(ws.cell(row=rows["first"], column=col).value), _strip_label(ws.cell(row=rows["last"], column=col).value)) if x)
         net = _num(cell(status_row, col))
         out.append(
             {
                 "column": get_column_letter(col),
-                "date": _date(ws.cell(row=FIELD_ROWS["date"], column=col).value),
+                "date": _date(ws.cell(row=rows["date"], column=col).value),
                 "name": name,
                 "email": email,
-                "company": _strip_label(ws.cell(row=FIELD_ROWS["company"], column=col).value),
-                "trello_url": _strip_label(ws.cell(row=FIELD_ROWS["trello"], column=col).value),
+                "company": _strip_label(ws.cell(row=rows["company"], column=col).value),
+                "trello_url": _strip_label(ws.cell(row=rows["trello"], column=col).value),
                 "net_revenue": net,
                 "margin": _margin(cell(margin_row, col, wf), cell(margin_row, col), net) if margin_row else None,
                 "order_value": _num(cell(order_row, col)),
