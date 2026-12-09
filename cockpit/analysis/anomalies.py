@@ -14,7 +14,6 @@ from ..util import eur, get_setting_json, pct, safe_div
 
 DEFAULT_THRESHOLDS = {
     "cpc_spike_pct": 0.40,          # Ø-CPC der letzten 3 Tage vs. Median der 14 Tage davor
-    "spend_over_budget_factor": 1.3,  # Tagesausgabe über Faktor x Tagesbudget
     "zero_impressions_weekday": True,
     "no_conversion_days": 14,       # so viele Tage ohne Conversion bei Klicks
     "no_conversion_min_clicks": 40,
@@ -36,7 +35,7 @@ def evaluation_day(session: Session, today: dt.date | None = None) -> dt.date:
 
 def thresholds(session: Session) -> dict[str, Any]:
     t = dict(DEFAULT_THRESHOLDS)
-    t.update(get_setting_json(session, "alert_thresholds", {}))
+    t.update({k: v for k, v in get_setting_json(session, "alert_thresholds", {}).items() if k in DEFAULT_THRESHOLDS})  # alte, entfernte Schwellen ignorieren
     return t
 
 
@@ -84,18 +83,8 @@ def evaluate(session: Session, day: dt.date, platform: str = "google") -> list[d
                     )
                 )
 
-        # 2) Überausgabe
-        if last and last.budget_amount and last.cost > last.budget_amount * t["spend_over_budget_factor"]:
-            found.append(
-                dict(
-                    rule="overspend",
-                    key=cid,
-                    severity="info",
-                    title=f"Tagesausgabe über Budget in „{name}“",
-                    message=f"{eur(last.cost)} ausgegeben bei {eur(last.budget_amount)} Tagesbudget. Google darf bis zum Doppelten ausliefern; über den Monat gleicht sich das normalerweise aus.",
-                    payload={"campaign_id": cid, "cost": last.cost, "budget": last.budget_amount},
-                )
-            )
+        # 2) Überausgabe: bewusst abgeschaltet (09.12.2026). Google darf bis zum Doppelten des Tagesbudgets ausgeben
+        #    und gleicht das über den Monat aus; die Meldung kam ständig ohne Handlungsbedarf.
 
         # 3) Keine Impressionen an einem Werktag
         if t["zero_impressions_weekday"] and day.weekday() < 5:

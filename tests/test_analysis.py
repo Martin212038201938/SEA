@@ -259,3 +259,18 @@ def test_campaign_end_alarm_microsoft_and_google(session):
     session.flush()
     assert {r.end_date for r in session.query(CampaignDaily).filter_by(campaign_id="ms-end")} == {""}
     session.rollback()
+
+
+def test_no_overspend_alert(session):
+    import datetime as dt
+
+    from cockpit.analysis import anomalies
+    from cockpit.models import CampaignDaily
+
+    day = dt.date(2026, 12, 7)
+    for i in range(10):
+        session.add(CampaignDaily(date=day - dt.timedelta(days=i), platform="google", campaign_id="ov1", campaign_name="Search", status="ENABLED", clicks=10, impressions=200, cost=140.0 if i == 0 else 70.0, budget_amount=75.0))
+    session.flush()
+    assert not [a for a in anomalies.evaluate(session, day, "google") if a["rule"] == "overspend"]
+    assert "spend_over_budget_factor" not in anomalies.thresholds(session)
+    session.rollback()
