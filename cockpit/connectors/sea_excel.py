@@ -10,6 +10,8 @@ Formelwerte und es stünde der alte Wert drin.
 Übernahme in die Leads (apply_to_leads): Zuordnung über den Trello-Link, sonst die E-Mail. Die Excel (gepflegt aus
 Lexoffice) ist führend: Korrekturen werden nachgezogen und protokolliert; der Trello-Abgleich überschreibt diese Werte
 und den Status nicht (Lead.value_ref / revenue_ref).
+Werte, die das Cockpit direkt aus Lexoffice über die Angebotsnummer gesetzt hat (ref "lexoffice:…"), haben Vorrang und
+werden von der Excel nicht überschrieben.
 Zugriff: Microsoft Graph, App-only (Client Credentials), Berechtigung Sites.Selected mit Leserecht auf die eine Site.
 """
 from __future__ import annotations
@@ -217,6 +219,8 @@ def apply_to_leads(session: Session, dry_run: bool = False, log_fn=None) -> dict
             continue
         for step, amount, doc, field, ref_field in steps:
             current, ref = getattr(lead, field) or 0.0, getattr(lead, ref_field)
+            if (ref or "").startswith("lexoffice:"):
+                continue  # direkt aus Lexoffice über die Angebotsnummer gesetzt: hat Vorrang vor der Excel
             amount = amount or 0.0
             new_ref = f"excel:{row.column} {step} {doc}".strip()[:255] if amount else ""
             if amount and not ref:

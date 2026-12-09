@@ -239,6 +239,9 @@ class Lead(Base):
     # der Trello-Abgleich überschreibt den Wert dann nicht mehr
     value_ref: Mapped[str] = mapped_column(String(255), default="")
     revenue_ref: Mapped[str] = mapped_column(String(255), default="")
+    # Feste Verknüpfung zu Lexoffice (Trello-Zeilen „Lexoffice-Kontakt:“ / „Lexoffice-Angebot:“), gesetzt beim Angebot
+    lexoffice_contact_id: Mapped[str] = mapped_column(String(64), default="")
+    lexoffice_quotes: Mapped[str] = mapped_column(String(255), default="")  # Angebotsnummern, kommagetrennt
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     __table_args__ = (UniqueConstraint("source", "external_id"),)
 

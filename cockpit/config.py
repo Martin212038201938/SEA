@@ -78,6 +78,11 @@ class Settings:
     sea_excel_site: str = os.getenv("SEA_EXCEL_SITE", "yellowboatconsulting.sharepoint.com:/sites/Copilotenschule-Marketing")
     sea_excel_path: str = os.getenv("SEA_EXCEL_PATH", "Chris/Conversions SEA.xlsx")
 
+    # Lexoffice / Lexware Office Public API (Schlüssel nur mit Leserechten: Kontakte, Angebote, Rechnungen, Gutschriften)
+    lexoffice_enabled: bool = _bool("LEXOFFICE_ENABLED", False)
+    lexoffice_api_key: str = os.getenv("LEXOFFICE_API_KEY", "")
+    lexoffice_api_url: str = os.getenv("LEXOFFICE_API_URL", "https://api.lexware.io")
+
     ms_enabled: bool = _bool("MS_ADS_ENABLED", False)
     ms_developer_token: str = os.getenv("MS_ADS_DEVELOPER_TOKEN", "")
     ms_client_id: str = os.getenv("MS_ADS_CLIENT_ID", "")
@@ -145,6 +150,10 @@ class Settings:
     @property
     def excel_ready(self) -> bool:
         return all([self.graph_tenant_id, self.graph_client_id, self.graph_client_secret, self.sea_excel_site, self.sea_excel_path])
+
+    @property
+    def lexoffice_ready(self) -> bool:
+        return self.lexoffice_enabled and bool(self.lexoffice_api_key)
 
     @property
     def ms_ready(self) -> bool:

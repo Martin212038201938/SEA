@@ -124,6 +124,21 @@ unter Admin nachlesen.
    „Verloren“. Abweichende Namen in `TRELLO_LIST_STATUS_MAP=Listenname:status;…`.
 5. Kanal je Karte: Label `google`, `microsoft`, `organisch`, … oder Zeile `Kanal: google` in der Beschreibung.
    Auftragswert/Erlös: Zeilen `Auftragswert: 7600` und `Erlös: 1520` in der Beschreibung. `TRELLO_ENABLED=1`.
+6. Verknüpfung zu Lexoffice (setzt der Angebots-Skill beim Anlegen des Angebots):
+   `Lexoffice-Kontakt: <Kontakt-ID>` und `Lexoffice-Angebot: AG0042` (mehrere kommagetrennt).
+
+## Teil C2: Lexoffice (nur lesend)
+
+1. Lexware Office → Erweiterungen → Public API (https://app.lexware.de/addons/public-api) → „API-Schlüssel erstellen“
+   → Option „Schlüssel mit individuellen Berechtigungen“: nur Lesen für Kontakte, Angebote, Rechnungen, Gutschriften.
+2. In die .env: `LEXOFFICE_ENABLED=1`, `LEXOFFICE_API_KEY=…` (Basis-URL `https://api.lexware.io` ist Standard).
+3. Prüfen: `python -m cockpit.cli test-connections`, dann `python -m cockpit.cli sync-revenue --dry-run`.
+
+Regeln: Auftragswert = Netto der angenommenen Angebote (oder Angebote mit Folgerechnung). Umsatz = Netto der
+Rechnungen (offen/bezahlt), die als Folgebeleg am Angebot hängen, minus Gutschriften dazu. Entwürfe, Stornos,
+abgelehnte Angebote und Folgegeschäft ohne Bezug zum Angebot zählen nicht. Lexoffice-Werte haben Vorrang vor Excel
+und Trello; ein fehlgeschlagener oder unvollständiger Abruf senkt keinen Wert. Voraussetzung: Rechnung in Lexoffice
+aus dem Angebot heraus erstellen (Folgebeleg), sonst fehlt die Verknüpfung.
 
 ## Teil D: Bookings-Buchungen per Power Automate
 
