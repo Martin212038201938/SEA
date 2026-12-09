@@ -2,7 +2,9 @@
 
 Verknüpfung statt Namensraten: Auf der Trello-Karte stehen beim Anlegen des Angebots zwei Zeilen
     Lexoffice-Kontakt: <Kontakt-ID>
-    Lexoffice-Angebot: AG0042          (mehrere kommagetrennt erlaubt)
+    Lexoffice-Angebot: AG0042          (Belegnummer oder Angebots-ID; mehrere kommagetrennt erlaubt)
+Ein Entwurf hat in Lexoffice noch keine Belegnummer. Der Angebots-Skill schreibt deshalb die Angebots-ID (UUID), die
+beim Fertigstellen gleich bleibt; Belegnummern von Hand eingetragener Angebote funktionieren ebenso.
 Daraus folgt eindeutig:
     Schritt A (value):   Netto-Summe der Angebote mit Status „accepted“. Ein Angebot, aus dem schon eine Rechnung
                          entstanden ist, zählt ebenfalls als angenommen (in Lexoffice wird „angenommen“ oft nicht gesetzt).
@@ -33,6 +35,7 @@ from ..models import Lead, RevenueLog
 
 log = logging.getLogger(__name__)
 
+UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 VOUCHER_NO = re.compile(r"^[A-Za-z]{0,6}[-_/]?\d{2,}[A-Za-z0-9\-_/]*$")
 COUNTED_INVOICE = {"open", "paid"}
 COUNTED_CREDIT = {"open", "paidoff", "paid"}
@@ -40,12 +43,18 @@ ENDPOINT = {"quotation": "quotations", "invoice": "invoices", "creditnote": "cre
 
 
 def parse_numbers(raw: str) -> list[str]:
-    """„AG0042, AG0050“ → ["AG0042", "AG0050"]; Freitext ohne Belegnummer-Format wird verworfen."""
+    """„AG0042, AG0050“ → ["AG0042", "AG0050"]; Angebots-IDs (UUID) bleiben klein; Freitext wird verworfen."""
     out = []
     for part in re.split(r"[,;\s]+", raw or ""):
         part = part.strip().strip(".")
-        if part and VOUCHER_NO.match(part) and part.upper() not in out:
-            out.append(part.upper())
+        if UUID.match(part):
+            part = part.lower()
+        elif part and VOUCHER_NO.match(part):
+            part = part.upper()
+        else:
+            continue
+        if part not in out:
+            out.append(part)
     return out
 
 
@@ -102,11 +111,20 @@ def evaluate(api: Api, numbers: list[str], contact_id: str = "") -> LeadResult:
     res = LeadResult()
     seen_invoices: set[str] = set()
     for number in numbers:
-        hit = api.find_quotation(number)
-        if hit is None:
-            res.problems.append(f"Angebot {number} nicht in Lexoffice gefunden")
-            continue
-        quote = api.voucher("quotation", hit["id"])
+        if UUID.match(number):
+            try:
+                quote, hit = api.voucher("quotation", number), {}
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+                res.problems.append(f"Angebot {number} nicht in Lexoffice gefunden")
+                continue
+        else:
+            hit = api.find_quotation(number)
+            if hit is None:
+                res.problems.append(f"Angebot {number} nicht in Lexoffice gefunden")
+                continue
+            quote = api.voucher("quotation", hit["id"])
         actual = hit.get("contactId") or (quote.get("address") or {}).get("contactId") or ""
         if contact_id and actual and actual != contact_id:
             res.problems.append(f"Angebot {number} gehört nicht zum Kontakt {contact_id}")
@@ -126,7 +144,7 @@ def evaluate(api: Api, numbers: list[str], contact_id: str = "") -> LeadResult:
             invoices.append(inv)
         if status == "accepted" or invoices:
             res.value += _net(quote)
-            res.quote_docs.append(number)
+            res.quote_docs.append(str(quote.get("voucherNumber") or number))
         elif status == "rejected":
             res.problems.append(f"Angebot {number} abgelehnt")
         for inv in invoices:

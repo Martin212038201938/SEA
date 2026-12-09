@@ -125,7 +125,8 @@ unter Admin nachlesen.
 5. Kanal je Karte: Label `google`, `microsoft`, `organisch`, … oder Zeile `Kanal: google` in der Beschreibung.
    Auftragswert/Erlös: Zeilen `Auftragswert: 7600` und `Erlös: 1520` in der Beschreibung. `TRELLO_ENABLED=1`.
 6. Verknüpfung zu Lexoffice (setzt der Angebots-Skill beim Anlegen des Angebots):
-   `Lexoffice-Kontakt: <Kontakt-ID>` und `Lexoffice-Angebot: AG0042` (mehrere kommagetrennt).
+   `Lexoffice-Kontakt: <Kontakt-ID>` und `Lexoffice-Angebot: <Angebots-ID oder Belegnummer>` (mehrere kommagetrennt).
+   Entwürfe haben noch keine Belegnummer, deshalb schreibt der Skill die Angebots-ID; sie bleibt beim Fertigstellen gleich.
 
 ## Teil C2: Lexoffice (nur lesend)
 

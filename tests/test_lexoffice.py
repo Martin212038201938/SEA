@@ -8,6 +8,7 @@ from cockpit.models import Lead, RevenueLog
 
 K1 = "11111111-1111-1111-1111-111111111111"
 K2 = "22222222-2222-2222-2222-222222222222"
+Q1 = "aaaaaaaa-0000-0000-0000-000000000001"
 
 
 def _doc(id_, number, status, net, related=(), contact=K1):
@@ -18,6 +19,7 @@ def _doc(id_, number, status, net, related=(), contact=K1):
 
 DOCS = {
     # Angebot angenommen, eine bezahlte Rechnung, eine Gutschrift dazu
+    f"/v1/quotations/{Q1}": _doc(Q1, "AG0042", "accepted", 7600.0, [("i1", "RE0100", "invoice")]),
     "/v1/quotations/q1": _doc("q1", "AG0042", "accepted", 7600.0, [("i1", "RE0100", "invoice")]),
     "/v1/invoices/i1": _doc("i1", "RE0100", "paid", 7600.0, [("q1", "AG0042", "quotation"), ("c1", "GS0001", "creditnote")]),
     "/v1/credit-notes/c1": _doc("c1", "GS0001", "open", 600.0),
@@ -32,7 +34,7 @@ DOCS = {
     # gehört zu anderem Kontakt
     "/v1/quotations/q5": _doc("q5", "AG0080", "accepted", 9999.0, contact=K2),
 }
-BY_NUMBER = {d["voucherNumber"]: {"id": d["id"], "voucherNumber": d["voucherNumber"], "contactId": d["address"]["contactId"]} for p, d in DOCS.items() if p.startswith("/v1/quotations/")}
+BY_NUMBER = {d["voucherNumber"]: {"id": d["id"], "voucherNumber": d["voucherNumber"], "contactId": d["address"]["contactId"]} for p, d in DOCS.items() if p.startswith("/v1/quotations/q")}
 
 
 def fake_api(rate_limit_first: int = 0):
@@ -60,6 +62,8 @@ def fake_api(rate_limit_first: int = 0):
 def test_parse_numbers_and_trello_lines():
     assert lexoffice.parse_numbers("AG0042, ag0050; AG0042") == ["AG0042", "AG0050"]
     assert lexoffice.parse_numbers("bitte bis Freitag") == []
+    assert lexoffice.parse_numbers("Q1Q1Q1Q1-0000-0000-0000-000000000000") == []
+    assert lexoffice.parse_numbers("ABCDEF12-0000-0000-0000-000000000000") == ["abcdef12-0000-0000-0000-000000000000"]
     desc = f"E-Mail: a@b.de\nLexoffice-Kontakt: {K1}\n**Lexoffice-Angebot:** AG0042, AG0050\n"
     f = trello.parse_description(desc)
     assert trello._lexoffice_contact(f) == K1 and trello._lexoffice_quotes(f) == "AG0042,AG0050"
@@ -73,8 +77,11 @@ def test_evaluate_rules():
     assert (r.value, r.revenue) == (7600.0, 7000.0) and r.invoice_docs == ["RE0100", "-GS0001"]
     r = lexoffice.evaluate(api, ["AG0050"], K1)
     assert (r.value, r.revenue) == (4500.0, 4500.0) and r.invoice_docs == ["RE0101"]  # storniert nicht gezählt
-    r = lexoffice.evaluate(api, ["AG0060", "AG0070", "AG0080", "AG9999"], K1)
-    assert (r.value, r.revenue) == (0.0, 0.0) and len(r.problems) == 4
+    r = lexoffice.evaluate(api, ["AG0060", "AG0070", "AG0080", "AG9999", "99999999-0000-0000-0000-000000000000"], K1)
+    assert (r.value, r.revenue) == (0.0, 0.0) and len(r.problems) == 5
+    # Angebots-ID (UUID), wie sie der Angebots-Skill beim Entwurf schreibt
+    r = lexoffice.evaluate(api, [Q1], K1)
+    assert r.value == 7600.0 and r.quote_docs == ["AG0042"]
     assert calls["methods"] == {"GET"}  # nur lesend
 
 
