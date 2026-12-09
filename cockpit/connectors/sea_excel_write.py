@@ -5,8 +5,8 @@ eingetragen hat. Hier wird jede Zelle einzeln über die Arbeitsmappen-API gesetz
 auch wenn die Datei gerade geöffnet ist.
 
 Was geschrieben wird (nur Werte, die das Cockpit selbst aus Lexoffice über die Angebotsverknüpfung kennt):
-    Angebotssumme / Angebotsbeleg, Auftragswert (gewonnen) / Beleg A, Umsatz final (erledigt) / Beleg B,
-    Status (= Nettoumsatz, Grundlage der Margenformel und des ROAS).
+    Angebotssumme / Angebotsbeleg, Auftragswert (gewonnen) / Beleg A, Beleg B (Rechnungen),
+    Umsatz (= Nettoumsatz, Grundlage der Margenformel „Erlös“ und des ROAS; ältere Fassung: Beschriftung „Status“).
 Neue Ads-Leads (Kanal google/microsoft), die noch keine Spalte haben, bekommen rechts eine neue Spalte mit Datum,
 Vorname, Nachname, E-Mail, Unternehmen und Trello-Link.
 Schutzregeln: Eine Zelle wird nur beschrieben, wenn sie leer ist oder noch genau den Wert enthält, den das Cockpit zuletzt
@@ -42,9 +42,8 @@ VALUE_ROWS = [
     ("Angebotsbeleg", "angebotsbeleg", "offer_ref", "doc"),
     ("Auftragswert (gewonnen)", "auftragswert", "value", "num"),
     ("Beleg A", "beleg a", "value_ref", "doc"),
-    ("Umsatz final (erledigt)", "umsatz final", "revenue", "num"),
     ("Beleg B", "beleg b", "revenue_ref", "doc"),
-    ("Status", "=status", "revenue", "num"),  # „=“: Beschriftung muss genau so lauten
+    ("Umsatz", "=net", "revenue", "num"),  # Nettoumsatz: Zeile „Umsatz“ (oder alt „Status“), genaue Beschriftung
 ]
 REF_OF = {"offer_value": "offer_ref", "value": "value_ref", "revenue": "revenue_ref"}
 
@@ -108,40 +107,43 @@ def _split_name(name: str) -> tuple[str, str]:
 
 def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, Any, str]], list[str]]:
     """Welche Zellen sollen gesetzt werden? → ([(Adresse, Beschriftung, Wert, Art)], Hinweise). Rein, ohne Netz."""
-    labels: dict[str, int] = {}
-    for i, row in enumerate(grid, start=1):
-        lab = re.sub(r"\s+", " ", str((row[0] if row else None) or "").strip().lower())
-        if lab and lab not in labels:
-            labels[lab] = i
+    labels = sea_excel.label_rows(grid)
+    rows = sea_excel.detect_rows(grid)
     max_row = len(grid)
     writes: list[tuple[str, str, Any, str]] = []
     notes: list[str] = []
 
     def row_for(label: str, prefix: str) -> int:
         nonlocal max_row
-        for lab, r in labels.items():
-            if (lab == prefix[1:]) if prefix.startswith("=") else lab.startswith(prefix):
+        if prefix == "=net":
+            r = sea_excel.net_row(labels)
+            if r:
                 return r
+        else:
+            for lab, r in labels.items():
+                if lab.startswith(prefix):
+                    return r
         max_row += 1
         labels[label.lower()] = max_row
         writes.append((f"A{max_row}", "_label", label, "doc"))
         return max_row
 
-    # vorhandene Lead-Spalten: Trello-Kurzlink und E-Mail → Spalte
+    # vorhandene Lead-Spalten: Trello-Kurzlink und E-Mail → Spalte. Neue Spalten nur rechts der letzten Spalte, in der
+    # irgendetwas steht (auch Telefon, Beträge, Notizen), damit nie in eine belegte Spalte geschrieben wird.
     by_short: dict[str, int] = {}
     by_mail: dict[str, int] = {}
-    last_col, first_date = 1, None
+    first_date = None
     width = max((len(r) for r in grid), default=1)
+    last_col = max([1] + [c for c in range(2, width + 1) if any(not _empty(_cell(grid, r, c)) for r in range(1, len(grid) + 1))])
     for col in range(2, width + 1):
-        mail = sea_excel._strip_label(_cell(grid, sea_excel.FIELD_ROWS["email"], col)).lower()
-        short = sea_excel._short(sea_excel._strip_label(_cell(grid, sea_excel.FIELD_ROWS["trello"], col)))
+        mail = sea_excel._strip_label(_cell(grid, rows["email"], col)).lower()
+        short = sea_excel._short(sea_excel._strip_label(_cell(grid, rows["trello"], col)))
+        if short:
+            by_short.setdefault(short, col)
+        if "@" in mail:
+            by_mail.setdefault(mail, col)
         if "@" in mail or short:
-            last_col = col
-            if short:
-                by_short.setdefault(short, col)
-            if "@" in mail:
-                by_mail.setdefault(mail, col)
-            d = sea_excel._date(_cell(grid, sea_excel.FIELD_ROWS["date"], col))
+            d = sea_excel._date(_cell(grid, rows["date"], col))
             if d and (first_date is None or d < first_date):
                 first_date = d
 
@@ -159,9 +161,10 @@ def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, 
             col = last_col
             first, last = _split_name(lead.name)
             letter = get_column_letter(col)
-            for key, val in (("date", lead.created_on.isoformat()), ("first", first), ("last", last), ("email", lead.email), ("company", lead.company), ("trello", lead.url)):
+            for key, val in (("date", lead.created_on.isoformat()), ("first", first), ("last", last), ("email", lead.email), ("company", lead.company), ("phone", lead.phone), ("trello", lead.url)):
                 if val:
-                    writes.append((f"{letter}{sea_excel.FIELD_ROWS[key]}", f"_{key}", val, "doc"))
+                    prefix = sea_excel.FIELD_PREFIX.get(key)
+                    writes.append((f"{letter}{rows[key]}", f"_{key}", f"{prefix}: {val}" if prefix else val, "doc"))
             notes.append(f"{lead.company or lead.name}: neue Spalte {letter} (Ads-Lead {lead.channel}, {lead.created_on.isoformat()})")
         if not has_lexo:
             continue
