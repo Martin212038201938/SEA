@@ -90,3 +90,13 @@ def test_found_via_from_card():
     assert cand["found_via"] == "Google-Suche" and cand["channel"] == "google" and cand["click_id"] == "abc123"
     merged = trello.merge_duplicates([cand, {**cand, "card_id": "66d4a1b2c3d4e5f6a7b8c9d3", "found_via": ""}])
     assert merged[0]["found_via"] == "Google-Suche"
+
+
+def test_fields_in_one_line_and_bullets():
+    f = trello.parse_description("Gefunden über: Google-Suche | Kanal: google | Copilot-Lizenz: Microsoft 365 Copilot | Landingpage: / | Referrer: google.com")
+    assert f["kanal"] == "google" and f["gefunden über"] == "Google-Suche" and f["referrer"] == "google.com"
+    assert trello._channel_for(f, [], "x", "") == "google"
+    g = trello.parse_description("- Gefunden über: Google-Suche\n- Kanal: google\n- Klick-ID: gclid=EAIa_x-1")
+    assert g["kanal"] == "google" and trello._click_id(g) == ("gclid", "EAIa_x-1")
+    # ein Pipe-Zeichen im Freitext ohne folgendes Feld bleibt unangetastet
+    assert trello.parse_description("Unternehmen: A | B GmbH")["unternehmen"] == "A | B GmbH"
