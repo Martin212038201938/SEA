@@ -3,7 +3,6 @@
 {% block content %}
 <div class="chat-layout">
   <aside class="chat-side" id="chat-side" aria-label="Bisherige Gespräche">
-    <a class="btn chat-new" href="/chat?from={{ back | urlencode }}">Neuer Chat</a>
     <nav id="chat-threads">
       {% for label, items in thread_groups %}
       <div class="thread-group">
@@ -24,7 +23,10 @@
   <section class="chat-main">
     <div class="chat-top">
       <h1>Chat mit den Daten</h1>
-      <a class="btn secondary small" id="chat-small" href="{{ back }}" title="Zurück zur Seite; das Gespräch läuft im Panel rechts weiter">Klein</a>
+      <div class="chat-actions">
+        <a class="btn" id="chat-new" href="/chat?from={{ back | urlencode }}">Neuer Chat</a>
+        <a class="btn secondary" id="chat-small" href="{{ back }}" title="Zurück zur Seite; das Gespräch läuft im Panel rechts weiter">Chat verkleinern</a>
+      </div>
     </div>
     {% if not messages %}<p class="sub">Fragen in normaler Sprache; das Modell holt sich die Zahlen aus der Datenbank. Beispiele: „Warum ist der CPC in den letzten 14 Tagen gestiegen?“ · „Welche Suchbegriffe haben im Oktober Geld ohne Conversion gekostet?“ · „Ich habe Vorschlag 3 gestern umgesetzt.“ · „Vergleiche 1.7.–31.8. mit 2.9.–13.10.“</p>{% endif %}
     {% if not llm_ready %}<p class="err">Kein API-Schlüssel für das Sprachmodell gesetzt (ANTHROPIC_API_KEY bzw. OPENAI_API_KEY in der .env). Der Chat antwortet erst danach.</p>{% endif %}

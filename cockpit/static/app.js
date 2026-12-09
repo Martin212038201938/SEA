@@ -236,7 +236,7 @@
   }
 
 
-  // Großansicht: Seitenleiste mit bisherigen Gesprächen; „Klein“ übergibt das Gespräch ans Panel und springt zurück.
+  // Großansicht: Seitenleiste mit bisherigen Gesprächen; „Chat verkleinern“ übergibt das Gespräch ans Panel und springt zurück.
   window.seaChatSide = function (thread, back) {
     const nav = document.getElementById("chat-threads");
     if (!nav) return;

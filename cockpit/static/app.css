@@ -180,7 +180,8 @@ button.stop::before { content: ""; width: .7em; height: .7em; background: curren
 .thread-item:hover .thread-del, .thread-item.active .thread-del { visibility: visible; }
 .thread-del:hover { color: #CF2E2E; }
 .chat-main { min-width: 0; }
-.chat-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.chat-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; position: sticky; top: 0; z-index: 5; background: var(--bg, #f4f6fa); padding: .6rem 0; }
+.chat-actions { display: flex; gap: .5rem; flex-shrink: 0; }
 .chat-top h1 { margin: 0; }
 .chat-main .chat { max-width: none; }
 @media (max-width: 900px) {
