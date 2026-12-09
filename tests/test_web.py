@@ -410,9 +410,10 @@ def test_chat_cancel(client, monkeypatch):
     _login(client)
 
     def fake_run(system, msgs, tools, executor, model=None, **kw):
-        # während der Antwort klickt der Nutzer auf Stopp; der nächste Werkzeugaufruf bricht ab
+        # während der Antwort klickt der Nutzer auf Stopp; der nächste Werkzeugaufruf bricht ab, auch durch
+        # die Fehlerbehandlung der Werkzeugschleife hindurch (sonst arbeitet das Modell weiter)
         assert client.post("/api/chat/cancel", json={"request_id": "req-1"}).json()["cancelled"] is True
-        executor("get_overview", {"days": 7})
+        llm._run_tool(executor, "get_overview", {"days": 7}, [], None)
         return "sollte nie gespeichert werden", []
 
     monkeypatch.setattr(llm, "run_with_tools", fake_run)

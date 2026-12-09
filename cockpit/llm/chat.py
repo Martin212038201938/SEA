@@ -36,7 +36,7 @@ _ACTIVE: dict[str, str] = {}  # request_id -> user
 _CANCELLED: set[str] = set()
 
 
-class ChatCancelled(Exception):
+class ChatCancelled(llm.ToolAbort):
     pass
 
 

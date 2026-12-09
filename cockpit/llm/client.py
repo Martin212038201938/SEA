@@ -48,9 +48,15 @@ def _preview(result: Any, n: int = 300) -> str:
     return s[:n]
 
 
+class ToolAbort(Exception):
+    """Vom Executor geworfen, um die ganze Werkzeugschleife sofort zu beenden (z. B. Stopp-Button)."""
+
+
 def _run_tool(executor, name: str, args: dict[str, Any], calls: list, on_tool) -> Any:
     try:
         result = executor(name, args)
+    except ToolAbort:
+        raise
     except Exception as exc:  # Werkzeugfehler ans Modell zurückgeben statt abzubrechen
         log.exception("Werkzeug %s fehlgeschlagen", name)
         result = {"error": str(exc)[:500]}
