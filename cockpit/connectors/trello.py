@@ -53,9 +53,13 @@ def _get(path: str, **params) -> Any:
 
 
 def parse_description(desc: str) -> dict[str, str]:
-    """Feldzeilen „Name: Wert“ lesen; Markdown-Fett (**Name:** Wert) und Platzhalter „—“ werden toleriert."""
+    """Feldzeilen „Name: Wert“ lesen; Markdown-Fett (**Name:** Wert), Aufzählungszeichen („- Kanal: google“) und
+    Platzhalter „—“ werden toleriert. Mehrere Felder in einer Zeile, getrennt mit „ | “ (z. B. „Gefunden über:
+    Google-Suche | Kanal: google | Referrer: google.com“), werden wie eigene Zeilen gelesen."""
     out: dict[str, str] = {}
-    cleaned = re.sub(r"(?m)^\s*[*_]+\s*", "", (desc or "").replace("**", "").replace("__", ""))
+    text = (desc or "").replace("**", "").replace("__", "")
+    text = re.sub(r"\s+\|\s+(?=[A-Za-zÄÖÜäöü][\w\- äöüÄÖÜ]{1,30}\s*:)", "\n", text)
+    cleaned = re.sub(r"(?m)^\s*(?:[*_]+|[-•·–]\s)\s*", "", text)
     for m in _FIELD.finditer(cleaned):
         key = m.group(1).lower().replace("-", "")
         val = m.group(2).strip().rstrip("*").strip()
