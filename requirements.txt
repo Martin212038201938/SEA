@@ -17,3 +17,4 @@ bingads>=13.0.22
 pytest>=8.0
 markdown>=3.6
 openpyxl>=3.1
+pypdf>=4.0

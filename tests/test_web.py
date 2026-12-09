@@ -292,7 +292,7 @@ def test_chat_with_screenshot(client, monkeypatch, tmp_path):
     r = client.post("/api/chat", json={"question": "Was ist das?", "thread": "panel-chris", "images": [{"data": "data:image/png;base64," + png}]})
     assert r.status_code == 200, r.text
     last = seen["msgs"][-1]
-    assert last["role"] == "user" and last["images"][0]["media_type"] == "image/png" and last["content"].endswith("Was ist das?")
+    assert last["role"] == "user" and last["attachments"][0]["media_type"] == "image/png" and last["content"].endswith("Was ist das?")
     assert llm._anthropic_content(last)[0]["type"] == "image" and llm._openai_content(last)[0]["type"] == "input_image"
     h = client.get("/api/chat/history?thread=panel-chris").json()
     user_msg = [m for m in h["messages"] if m["role"] == "user"][-1]
@@ -304,11 +304,11 @@ def test_chat_with_screenshot(client, monkeypatch, tmp_path):
     assert client.get("/api/chat/bild/panel-chris/..%2F..%2Fcockpit.db").status_code == 404
     # Folgefrage: altes Bild nur als Hinweis, nicht erneut als Bild
     client.post("/api/chat", json={"question": "Und jetzt?", "thread": "panel-chris"})
-    assert not any(m.get("images") for m in seen["msgs"]) and any("[Screenshot]" in m["content"] for m in seen["msgs"] if m["role"] == "user")
+    assert not any(m.get("attachments") for m in seen["msgs"]) and any("[Screenshot]" in m["content"] for m in seen["msgs"] if m["role"] == "user")
     # nur Bilder, kein Text: geht; falscher Dateityp: 400
     assert client.post("/api/chat", json={"question": "", "thread": "panel-chris", "images": [{"data": png}]}).status_code == 200
-    bad = client.post("/api/chat", json={"question": "x", "thread": "panel-chris", "images": [{"data": base64.b64encode(b"%PDF-1.4 kein Bild").decode()}]})
-    assert bad.status_code == 400 and "PNG" in bad.json()["detail"]
+    bad = client.post("/api/chat", json={"question": "x", "thread": "panel-chris", "images": [{"data": base64.b64encode(b"MZ ausfuehrbar, kein Bild").decode()}]})
+    assert bad.status_code == 400 and "PDF" in bad.json()["detail"]
 
 
 def test_suggestion_later_with_reminder(client, monkeypatch):
@@ -345,3 +345,60 @@ def test_suggestion_later_with_reminder(client, monkeypatch):
         assert jobs.remind_due_suggestions(s) == 0  # nur einmal
         s.commit()
     assert len(sent) == 1 and "Testvorschlag Wiedervorlage" in sent[0][1]
+
+
+def test_chat_with_files(client, monkeypatch, tmp_path):
+    import base64
+    import io
+
+    from openpyxl import Workbook
+    from cockpit.llm import attachments, client as llm
+
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", tmp_path)
+    wb = Workbook(); ws = wb.active; ws.title = "Kampagnen"
+    ws.append(["Kampagne", "Kosten", "Klicks"]); ws.append(["Search-1", 812.5, 340]); ws.append(["Bing-1", 95.2, 41])
+    ws2 = wb.create_sheet("Leer")
+    buf = io.BytesIO(); wb.save(buf)
+    xlsx = base64.b64encode(buf.getvalue()).decode()
+    pdf = base64.b64encode(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF").decode()
+    csv_b = base64.b64encode("Suchbegriff;Kosten\ncopilot schulung;12,50\n".encode()).decode()
+    _login(client)
+    seen = {}
+
+    def fake_run(system, msgs, tools, executor, model=None, **kw):
+        seen["msgs"], seen["executor"], seen["tools"] = msgs, executor, [t["name"] for t in tools]
+        return "Gelesen.", []
+
+    monkeypatch.setattr(llm, "run_with_tools", fake_run)
+    r = client.post("/api/chat", json={"question": "Wie sieht das aus?", "thread": "panel-chris", "files": [
+        {"data": xlsx, "name": "Kampagnen Dezember.xlsx"}, {"data": pdf, "name": "Angebot.pdf"}, {"data": csv_b, "name": "suchbegriffe.csv"}]})
+    assert r.status_code == 200, r.text
+    parts = seen["msgs"][-1]["attachments"]
+    assert [p["type"] for p in parts] == ["text", "pdf", "text"]
+    assert "Blatt „Kampagnen“" in parts[0]["text"] and "Search-1\t812.5\t340" in parts[0]["text"]
+    assert "copilot schulung\t12,50" in parts[2]["text"]
+    blocks = llm._anthropic_content(seen["msgs"][-1])
+    assert blocks[1]["type"] == "document" and blocks[1]["title"] == "Angebot.pdf" and blocks[-1]["text"].startswith("Wie sieht das aus?")
+    assert llm._openai_content(seen["msgs"][-1])[1]["type"] == "input_file"
+    assert "read_chat_file" in seen["tools"]
+
+    # Verlauf: Dateien als Links mit Originalnamen, Download liefert die Datei
+    h = client.get("/api/chat/history?thread=panel-chris").json()
+    files = [m for m in h["messages"] if m["role"] == "user"][-1]["files"]
+    assert [f["name"] for f in files] == ["Kampagnen Dezember.xlsx", "Angebot.pdf", "suchbegriffe.csv"]
+    d = client.get(files[0]["url"])
+    assert d.status_code == 200 and d.content == buf.getvalue() and "Kampagnen%20Dezember.xlsx" in d.headers["content-disposition"]
+
+    # Folgefrage: Datei steht nur als Hinweis im Verlauf, das Werkzeug liest sie erneut (nur im eigenen Thread)
+    client.post("/api/chat", json={"question": "Und die Klicks?", "thread": "panel-chris"})
+    hist_text = " ".join(m["content"] for m in seen["msgs"] if m["role"] == "user")
+    file_id = files[0]["url"].rsplit("/", 1)[1]
+    assert f"Kennung {file_id}" in hist_text and not any(m.get("attachments") for m in seen["msgs"])
+    got = seen["executor"]("read_chat_file", {"file": file_id})
+    assert "Bing-1\t95.2\t41" in got["content"]
+    assert "error" in seen["executor"]("read_chat_file", {"file": "0" * 32 + ".xlsx"})
+
+    # alte .xls wird mit Hinweis abgewiesen, Datei ohne passenden Typ ebenso
+    xls = base64.b64encode(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64).decode()
+    bad = client.post("/api/chat", json={"question": "x", "thread": "panel-chris", "files": [{"data": xls, "name": "alt.xls"}]})
+    assert bad.status_code == 400 and ".xlsx" in bad.json()["detail"]

@@ -154,3 +154,9 @@ form.drop { outline: 2px dashed var(--blau); outline-offset: 2px; }
 
 .ts-head { margin: .9rem 0 .3rem; font-size: .95rem; }
 .ts-head:first-of-type { margin-top: .2rem; }
+
+/* Dateien im Chat */
+.file-chip { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .25rem .55rem; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: #1b2440; font-size: .8rem; text-decoration: none; vertical-align: middle; }
+.attach-item.doc { display: flex; align-items: center; min-height: 32px; }
+.msg-files { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .35rem; }
+.msg.user .file-chip { background: rgba(255,255,255,.92); }

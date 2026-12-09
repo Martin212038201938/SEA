@@ -33,23 +33,24 @@ def _is_model_missing(exc: Exception) -> bool:
 
 
 def _with_attachment_note(m: ChatMessage) -> str:
-    n = len(m.attachments or [])
-    if not n:
-        return m.content
-    note = "[Screenshot]" if n == 1 else f"[{n} Screenshots]"
-    return f"{note} {m.content}".strip()
+    notes = " ".join(attachments.note(e) for e in attachments.entries(m.attachments))
+    return f"{notes} {m.content}".strip() if notes else m.content
 
 
-def ask(session: Session, user: str, thread_id: str, question: str, page: dict[str, Any] | None = None, memory: bool = True, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def ask(session: Session, user: str, thread_id: str, question: str, page: dict[str, Any] | None = None, memory: bool = True, images: list[dict[str, Any]] | None = None, files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """page = {"path": "/suchbegriffe", "query": {"days": "28", "waste": "1"}} (vom Panel) oder None (große Chat-Seite).
-    images = geprüfte Bilder aus attachments.decode(); sie gehen nur mit dieser Frage ans Modell."""
-    images = images or []
+    files (früher images) = geprüfte Anhänge aus attachments.decode(); sie gehen nur mit dieser Frage ans Modell,
+    später liest der Analyst sie bei Bedarf mit read_chat_file."""
+    images = (files or []) + (images or [])
     stored = attachments.store(thread_id, images) if images else []
     if images and not question:
-        question = "Was siehst du auf dem Screenshot, und was bedeutet es für unsere Kampagnen?"
-    session.add(ChatMessage(thread_id=thread_id, user=user, role="user", content=question, attachments=stored or None))
+        only_images = all(i["kind"] == "image" for i in images)
+        question = "Was siehst du auf dem Screenshot, und was bedeutet es für unsere Kampagnen?" if only_images else "Was steht in der Datei, und was bedeutet es für unsere Kampagnen?"
+    current = ChatMessage(thread_id=thread_id, user=user, role="user", content=question, attachments=stored or None)
+    session.add(current)
     session.flush()
-    msgs = [{"role": m.role, "content": _with_attachment_note(m) if m.role == "user" else m.content} for m in history(session, thread_id) if m.role in ("user", "assistant")]
+    # ältere Nachrichten: Anhänge nur als Hinweis; die aktuelle bekommt die Anhänge selbst (unten)
+    msgs = [{"role": m.role, "content": _with_attachment_note(m) if (m.role == "user" and m.id != current.id) else m.content} for m in history(session, thread_id) if m.role in ("user", "assistant")]
     if not msgs or msgs[-1]["role"] != "user":
         msgs.append({"role": "user", "content": question})
     # Anthropic verlangt abwechselnde Rollen und einen Nutzer-Start
@@ -63,7 +64,10 @@ def ask(session: Session, user: str, thread_id: str, question: str, page: dict[s
         cleaned.pop(0)
     msgs = cleaned
     if images and msgs:
-        msgs[-1]["images"] = attachments.for_model(images)
+        msgs[-1]["attachments"] = attachments.for_model(images)
+        names = ", ".join(f"„{e['name']}“ (Kennung {e['file']})" for e in stored if e["kind"] != "image")
+        if names:
+            msgs[-1]["content"] += f"\n\n[Angehängt: {names}. Für Folgefragen mit read_chat_file erneut lesbar.]"
 
     system = CHAT_SYSTEM
     joke_key = f"banter_joke_{user}_{today_local().isoformat()}"
@@ -87,6 +91,8 @@ def ask(session: Session, user: str, thread_id: str, question: str, page: dict[s
             log.exception("Seitenkontext fehlgeschlagen")
 
     def executor(name: str, args: dict[str, Any]):
+        if name == "read_chat_file":  # nur Dateien aus diesem Thread
+            args = {**(args or {}), "_thread": thread_id}
         return call(session, user, name, args)
 
     model = llm.model_name(chat=True)

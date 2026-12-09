@@ -81,6 +81,8 @@ def build_server() -> MCPServer:
         ),
     )
     for spec in REGISTRY.values():
+        if spec.name == "read_chat_file":  # braucht einen Chat-Thread, im MCP-Endpunkt sinnlos
+            continue
         server.add_tool(_wrap(spec), name=spec.name, description=spec.description)
     return server
 

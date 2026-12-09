@@ -560,6 +560,23 @@ def search_chat_history(session: Session, user: str, **args):
     return memory.search(session, args["query"], parse_date(args.get("since")), parse_date(args.get("until")), int(args.get("limit") or 20))
 
 
+@tool(
+    "read_chat_file",
+    "Eine im Chat angehängte Datei (Excel, CSV oder PDF) erneut lesen, z. B. für Folgefragen. Die Kennung steht im Verlauf als „Kennung <32 Zeichen>.xlsx“. Liefert den Inhalt als Text (Tabellen tabulatorgetrennt, gekürzt).",
+    {"type": "object", "properties": {"file": {"type": "string", "description": "Kennung der Datei, z. B. 3f2a…c1.xlsx"}}, "required": ["file"], "additionalProperties": False},
+)
+def read_chat_file(session: Session, user: str, **args):
+    from . import attachments
+
+    thread = args.get("_thread")
+    if not thread:
+        return {"error": "Nur im Chat verfügbar"}
+    try:
+        return {"file": args["file"], "content": attachments.read_stored(thread, args["file"])}
+    except attachments.AttachmentError as exc:
+        return {"error": str(exc)}
+
+
 MEMORY_TOOLS = {"search_chat_history"}
 
 

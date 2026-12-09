@@ -95,21 +95,44 @@ def _anthropic_create(client, **kwargs):
         return client.messages.create(**kwargs)
 
 
+def _parts(m: dict[str, Any]) -> list[dict[str, Any]]:
+    """Anhänge (neutrales Format aus attachments.for_model); ältere Aufrufer übergeben noch m["images"]."""
+    parts = list(m.get("attachments") or [])
+    parts += [{"type": "image", **i} for i in (m.get("images") or [])]
+    return parts
+
+
 def _anthropic_content(m: dict[str, Any]) -> Any:
-    """Bilder (m["images"], neutrales Format aus attachments.for_model) als Bild-Blöcke vor den Text setzen."""
-    if not m.get("images"):
+    """Anhänge vor den Fragetext setzen: Bild- und Dokument-Blöcke, Tabellen als Text."""
+    parts = _parts(m)
+    if not parts:
         return m["content"]
-    blocks: list[dict[str, Any]] = [{"type": "image", "source": {"type": "base64", "media_type": i["media_type"], "data": i["data"]}} for i in m["images"]]
-    blocks.append({"type": "text", "text": m["content"] or "Siehe Bild."})
+    blocks: list[dict[str, Any]] = []
+    for p in parts:
+        if p["type"] == "image":
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": p["media_type"], "data": p["data"]}})
+        elif p["type"] == "pdf":
+            blocks.append({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": p["data"]}, "title": p.get("name") or "Dokument.pdf"})
+        else:
+            blocks.append({"type": "text", "text": p["text"]})
+    blocks.append({"type": "text", "text": m["content"] or "Siehe Anhang."})
     return blocks
 
 
 def _openai_content(m: dict[str, Any]) -> Any:
-    if not m.get("images"):
+    parts = _parts(m)
+    if not parts:
         return m["content"]
-    parts: list[dict[str, Any]] = [{"type": "input_image", "image_url": f"data:{i['media_type']};base64,{i['data']}"} for i in m["images"]]
-    parts.append({"type": "input_text", "text": m["content"] or "Siehe Bild."})
-    return parts
+    out: list[dict[str, Any]] = []
+    for p in parts:
+        if p["type"] == "image":
+            out.append({"type": "input_image", "image_url": f"data:{p['media_type']};base64,{p['data']}"})
+        elif p["type"] == "pdf":
+            out.append({"type": "input_file", "filename": p.get("name") or "Dokument.pdf", "file_data": f"data:application/pdf;base64,{p['data']}"})
+        else:
+            out.append({"type": "input_text", "text": p["text"]})
+    out.append({"type": "input_text", "text": m["content"] or "Siehe Anhang."})
+    return out
 
 
 def _anthropic_run_with_tools(system, messages, tools, executor, model, max_rounds, on_tool):

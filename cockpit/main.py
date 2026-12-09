@@ -27,7 +27,7 @@ from .db import get_session, init_db
 from .llm import attachments as attachments_mod, chat as chat_mod, choices as chat_choices
 from .llm.tools import call as tool_call, experiment_dict, suggestion_dict
 from .mcp_server import mcp_asgi_app, mcp_server, mount_path
-from .models import Alert, Experiment, JobRun, Lead, Report, Suggestion, utcnow
+from .models import Alert, ChatMessage, Experiment, JobRun, Lead, Report, Suggestion, utcnow
 from .util import eur, get_setting, get_setting_json, num, parse_date, pct, set_setting, today_local, update_env_file, yesterday
 
 log = logging.getLogger(__name__)
@@ -100,6 +100,7 @@ def platform_badge(platform: str | None) -> Markup:
 
 
 templates.env.filters["pf"] = platform_badge
+templates.env.filters["chat_attachments"] = lambda a: attachments_mod.entries(a)
 templates.env.filters["strip_choices"] = lambda text: chat_choices.parse(text or "")[0]
 
 
@@ -492,7 +493,10 @@ async def api_chat(request: Request, user: str = Depends(current_user_api), sess
     question = (body.get("question") or "").strip()
     thread = _own_thread(user, body.get("thread") or f"{user}-{today_local().isoformat()}")
     try:
-        images = attachments_mod.decode(body.get("images"))
+        files, imgs = body.get("files") or [], body.get("images") or []  # „images“: ältere Panel-Version
+        if not isinstance(files, list) or not isinstance(imgs, list):
+            raise attachments_mod.AttachmentError("Anhänge als Liste erwartet")
+        images = attachments_mod.decode(files + imgs)
     except attachments_mod.AttachmentError as exc:
         raise HTTPException(400, str(exc))
     if not question and not images:
@@ -500,19 +504,39 @@ async def api_chat(request: Request, user: str = Depends(current_user_api), sess
     page = body.get("page") if isinstance(body.get("page"), dict) else None
     if page:
         page = {"path": str(page.get("path") or "/")[:200], "query": {str(k)[:40]: str(v)[:120] for k, v in (page.get("query") or {}).items()} if isinstance(page.get("query"), dict) else {}}
-    result = chat_mod.ask(session, user, thread, question, page, memory=body.get("memory", True) is not False, images=images)
+    result = chat_mod.ask(session, user, thread, question, page, memory=body.get("memory", True) is not False, files=images)
     result["answer_html"] = md(result["answer"])
     return JSONResponse(result)
 
 
+def _attachment_links(thread: str, attachments: Any) -> tuple[list[str], list[dict[str, str]]]:
+    """(Bild-URLs, [{"name", "url", "kind"}] für Dateien) einer Chat-Nachricht."""
+    images, files = [], []
+    for e in attachments_mod.entries(attachments):
+        url = f"/api/chat/bild/{thread}/{e['file']}"
+        if e["kind"] == "image":
+            images.append(url)
+        else:
+            files.append({"name": e["name"], "url": url, "kind": e["kind"]})
+    return images, files
+
+
 @app.get("/api/chat/bild/{thread}/{name}")
-def api_chat_image(thread: str, name: str, user: str = Depends(current_user_api)):
-    """Screenshot aus dem Chat ausliefern; nur für eigene Threads."""
+def api_chat_image(thread: str, name: str, user: str = Depends(current_user_api), session: Session = Depends(get_session)):
+    """Anhang aus dem Chat ausliefern (Bilder inline, Dateien als Download mit Originalnamen); nur eigene Threads."""
     if _own_thread(user, thread) != thread:
         raise HTTPException(404)
     p = attachments_mod.path_for(thread, name)
     if p is None:
         raise HTTPException(404)
+    if p.suffix in (".pdf", ".xlsx", ".csv"):
+        original = name
+        for m in session.execute(select(ChatMessage).where(ChatMessage.thread_id == thread, ChatMessage.attachments.is_not(None))).scalars():
+            for e in attachments_mod.entries(m.attachments):
+                if e["file"] == name:
+                    original = e["name"]
+        media = {".pdf": "application/pdf", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".csv": "text/csv"}[p.suffix]
+        return FileResponse(p, media_type=media, filename=original, headers={"Cache-Control": "private, max-age=86400"})
     return FileResponse(p, headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -526,7 +550,8 @@ def api_chat_history(request: Request, user: str = Depends(current_user_api), se
             clean, cards = chat_choices.parse(m.content)
             out.append({"role": "assistant", "html": md(clean), "choices": cards})
         elif m.role == "user":
-            out.append({"role": "user", "text": m.content, "images": [f"/api/chat/bild/{thread}/{n}" for n in (m.attachments or [])]})
+            imgs, files = _attachment_links(thread, m.attachments)
+            out.append({"role": "user", "text": m.content, "images": imgs, "files": files})
     return JSONResponse({"thread": thread, "messages": out})
 
 
