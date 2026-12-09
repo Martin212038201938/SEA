@@ -223,6 +223,8 @@ class Lead(Base):
     email: Mapped[str] = mapped_column(String(255), default="")
     phone: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(32), default="neu")  # neu/kontaktiert/angebot/gewonnen/verloren
+    offer_value: Mapped[float] = mapped_column(Float, default=0.0)  # Summe der fertiggestellten Angebote netto (Lexoffice)
+    offer_ref: Mapped[str] = mapped_column(String(255), default="")
     value: Mapped[float] = mapped_column(Float, default=0.0)  # Auftragswert netto
     revenue: Mapped[float] = mapped_column(Float, default=0.0)  # realisierter Erlös
     channel: Mapped[str] = mapped_column(String(32), default="unbekannt")  # google/microsoft/organisch/...
@@ -239,6 +241,11 @@ class Lead(Base):
     # der Trello-Abgleich überschreibt den Wert dann nicht mehr
     value_ref: Mapped[str] = mapped_column(String(255), default="")
     revenue_ref: Mapped[str] = mapped_column(String(255), default="")
+    # Feste Verknüpfung zu Lexoffice (Trello-Zeilen „Lexoffice-Kontakt:“ / „Lexoffice-Angebot:“), gesetzt beim Angebot
+    lexoffice_contact_id: Mapped[str] = mapped_column(String(64), default="")
+    lexoffice_quotes: Mapped[str] = mapped_column(String(255), default="")  # Angebotsnummern/-IDs, kommagetrennt
+    lexoffice_checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # erster erfolgreicher Lexoffice-Abgleich
+    accepted_notified_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # Mail „Angebot angenommen“ verschickt
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     __table_args__ = (UniqueConstraint("source", "external_id"),)
 
@@ -347,8 +354,23 @@ class SeaRevenue(Base):
     order_doc: Mapped[str] = mapped_column(String(255), default="")  # Zeile „Beleg A“
     final_revenue: Mapped[float | None] = mapped_column(Float, nullable=True)  # Zeile „Umsatz final (erledigt)“, Schritt B
     final_doc: Mapped[str] = mapped_column(String(255), default="")  # Zeile „Beleg B“
+    offer_value: Mapped[float | None] = mapped_column(Float, nullable=True)  # Zeile „Angebotssumme“
+    offer_doc: Mapped[str] = mapped_column(String(255), default="")  # Zeile „Beleg Angebot“
     synced_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     __table_args__ = (UniqueConstraint("column"),)
+
+
+class ExcelCellWrite(Base):
+    """Was das Cockpit zuletzt in eine Zelle der Excel geschrieben hat. Eine Zelle wird nur beschrieben, wenn sie leer ist
+    oder noch genau diesen Wert enthält; hat jemand sie von Hand geändert, bleibt sie stehen."""
+
+    __tablename__ = "excel_cell_writes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    column: Mapped[str] = mapped_column(String(8))
+    label: Mapped[str] = mapped_column(String(64))
+    value: Mapped[str] = mapped_column(String(255), default="")
+    written_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    __table_args__ = (UniqueConstraint("column", "label"),)
 
 
 class RevenueLog(Base):
@@ -359,7 +381,7 @@ class RevenueLog(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, index=True)
     lead_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     column: Mapped[str] = mapped_column(String(8), default="")
-    step: Mapped[str] = mapped_column(String(1))  # A | B | -
+    step: Mapped[str] = mapped_column(String(1))  # O (Angebot) | A | B | -
     amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     doc: Mapped[str] = mapped_column(String(255), default="")  # Lexoffice-Beleg(e) laut Excel
     action: Mapped[str] = mapped_column(String(32))  # gesetzt | geändert | entfernt | kein-lead

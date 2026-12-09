@@ -124,6 +124,38 @@ unter Admin nachlesen.
    „Verloren“. Abweichende Namen in `TRELLO_LIST_STATUS_MAP=Listenname:status;…`.
 5. Kanal je Karte: Label `google`, `microsoft`, `organisch`, … oder Zeile `Kanal: google` in der Beschreibung.
    Auftragswert/Erlös: Zeilen `Auftragswert: 7600` und `Erlös: 1520` in der Beschreibung. `TRELLO_ENABLED=1`.
+6. Verknüpfung zu Lexoffice (setzt der Angebots-Skill beim Anlegen des Angebots):
+   `Lexoffice-Kontakt: <Kontakt-ID>` und `Lexoffice-Angebot: <Angebots-ID oder Belegnummer>` (mehrere kommagetrennt).
+   Entwürfe haben noch keine Belegnummer, deshalb schreibt der Skill die Angebots-ID; sie bleibt beim Fertigstellen gleich.
+
+## Teil C2: Lexoffice (nur lesend)
+
+1. Lexware Office → Erweiterungen → Public API (https://app.lexware.de/addons/public-api) → „API-Schlüssel erstellen“
+   → Option „Schlüssel mit individuellen Berechtigungen“: nur Lesen für Kontakte, Angebote, Rechnungen, Gutschriften.
+2. In die .env: `LEXOFFICE_ENABLED=1`, `LEXOFFICE_API_KEY=…` (Basis-URL `https://api.lexware.io` ist Standard).
+3. Prüfen: `python -m cockpit.cli test-connections`, dann `python -m cockpit.cli sync-revenue --dry-run`.
+
+Regeln: Angebotssumme = Netto aller fertiggestellten Angebote (offen, angenommen, abgelehnt). Auftragswert = Netto der angenommenen Angebote (oder Angebote mit Folgerechnung). Umsatz = Netto der
+Rechnungen (offen/bezahlt), die als Folgebeleg am Angebot hängen, minus Gutschriften dazu. Entwürfe, Stornos,
+abgelehnte Angebote und Folgegeschäft ohne Bezug zum Angebot zählen nicht. Lexoffice-Werte haben Vorrang vor Excel
+und Trello; ein fehlgeschlagener oder unvollständiger Abruf senkt keinen Wert. Voraussetzung: Rechnung in Lexoffice
+aus dem Angebot heraus erstellen (Folgebeleg), sonst fehlt die Verknüpfung.
+
+Mail „Neuer Auftrag“: Wird ein Angebot eines Google-Ads-Leads neu angenommen, geht eine Mail an `REVENUE_MAIL_TO`
+(Standard chris@yellow-boat.com), Kanäle über `REVENUE_MAIL_CHANNELS` (Standard google). Jeder Lead wird einmal gemeldet.
+Gemeldet wird nur, was nach der Verknüpfung passiert: Ein Lead, der erst nachträglich mit einem längst angenommenen
+Angebot verknüpft wird (Altfall), löst keine Mail aus.
+
+## Teil C3: Excel „Conversions SEA“ zellgenau beschreiben
+
+Die App „SEA-Cockpit SharePoint Reader“ hat bisher nur Leserecht auf die Site. Für `SEA_EXCEL_WRITE=1` braucht sie die
+Rolle „write“ (Sites.Selected), z. B. im Graph Explorer:
+`POST https://graph.microsoft.com/v1.0/sites/<Site-ID>/permissions` mit
+`{"roles":["write"],"grantedToIdentities":[{"application":{"id":"<Client-ID>","displayName":"SEA-Cockpit SharePoint Reader"}}]}`
+(oder die bestehende Berechtigung per PATCH auf `roles: ["write"]` ändern). Danach
+`python -m cockpit.cli sync-revenue --dry-run` zeigt jede Zelle, die geschrieben würde.
+Geschrieben werden nur Werte aus Lexoffice und neue Spalten für Ads-Leads; Zellen, die jemand von Hand geändert hat,
+bleiben stehen (Konflikt im Protokoll). Kein Löschen, kein Umsortieren, nie 0 oder leer.
 
 ## Teil D: Bookings-Buchungen per Power Automate
 

@@ -644,6 +644,7 @@ def admin_page(request: Request, user: str = Depends(current_user), session: Ses
         "Trello": settings.trello_ready,
         "Search Console": settings.gsc_ready,
         "Excel Conversions SEA": settings.excel_ready,
+        "Lexoffice (lesend)": settings.lexoffice_ready,
         f"Sprachmodell ({settings.llm_provider})": settings.openai_ready,
         "Teams-Webhook": bool(settings.teams_webhook_url),
         "SMTP": bool(settings.smtp_host and settings.alert_email_to),

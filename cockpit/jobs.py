@@ -123,6 +123,28 @@ def nightly(session: Session, days_back: int = 7) -> JobRun:
                     session.commit()
                 except Exception as exc:
                     jl(f"Excel Conversions SEA fehlgeschlagen: {str(exc)[:200]}")
+            if settings.lexoffice_ready:
+                from .connectors import lexoffice
+
+                try:  # nach Trello und Excel: Lexoffice über die Angebotsnummer ist die genaueste Quelle
+                    stats["lexoffice"] = lexoffice.pull(session, jl)
+                    session.commit()
+                except Exception as exc:
+                    session.rollback()
+                    jl(f"Lexoffice fehlgeschlagen: {str(exc)[:200]}")
+                if settings.sea_excel_write and settings.excel_ready:
+                    from .connectors import sea_excel, sea_excel_write
+
+                    try:  # Lexoffice-Werte zellgenau in die Excel, danach neu einlesen
+                        sea_excel_write.push(session, jl)
+                        session.commit()
+                        sea_excel.pull(session, jl)
+                        session.commit()
+                    except Exception as exc:
+                        session.rollback()
+                        jl(f"Excel schreiben fehlgeschlagen: {str(exc)[:200]}")
+            else:
+                jl("Lexoffice nicht konfiguriert.")
             if settings.gsc_ready:
                 from .connectors import search_console
 

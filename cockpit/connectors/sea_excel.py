@@ -10,6 +10,8 @@ Formelwerte und es stünde der alte Wert drin.
 Übernahme in die Leads (apply_to_leads): Zuordnung über den Trello-Link, sonst die E-Mail. Die Excel (gepflegt aus
 Lexoffice) ist führend: Korrekturen werden nachgezogen und protokolliert; der Trello-Abgleich überschreibt diese Werte
 und den Status nicht (Lead.value_ref / revenue_ref).
+Werte, die das Cockpit direkt aus Lexoffice über die Angebotsnummer gesetzt hat (ref "lexoffice:…"), haben Vorrang und
+werden von der Excel nicht überschrieben.
 Zugriff: Microsoft Graph, App-only (Client Credentials), Berechtigung Sites.Selected mit Leserecht auf die eine Site.
 """
 from __future__ import annotations
@@ -132,6 +134,8 @@ def parse(content: bytes) -> list[dict[str, Any]]:
     order_doc_row = _find(labels, "beleg a")
     final_row = _find(labels, "umsatz final")
     final_doc_row = _find(labels, "beleg b")
+    offer_row = _find(labels, "angebotssumme")
+    offer_doc_row = _find(labels, "angebotsbeleg")
 
     def cell(row: int | None, col: int, sheet=ws) -> Any:
         return sheet.cell(row=row, column=col).value if row else None
@@ -157,6 +161,8 @@ def parse(content: bytes) -> list[dict[str, Any]]:
                 "order_doc": str(cell(order_doc_row, col) or "").strip()[:255],
                 "final_revenue": _num(cell(final_row, col)),
                 "final_doc": str(cell(final_doc_row, col) or "").strip()[:255],
+                "offer_value": _num(cell(offer_row, col)),
+                "offer_doc": str(cell(offer_doc_row, col) or "").strip()[:255],
             }
         )
     return out
@@ -217,6 +223,8 @@ def apply_to_leads(session: Session, dry_run: bool = False, log_fn=None) -> dict
             continue
         for step, amount, doc, field, ref_field in steps:
             current, ref = getattr(lead, field) or 0.0, getattr(lead, ref_field)
+            if (ref or "").startswith("lexoffice:"):
+                continue  # direkt aus Lexoffice über die Angebotsnummer gesetzt: hat Vorrang vor der Excel
             amount = amount or 0.0
             new_ref = f"excel:{row.column} {step} {doc}".strip()[:255] if amount else ""
             if amount and not ref:

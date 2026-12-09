@@ -11,7 +11,7 @@
   ms-auth                 OAuth-Refresh-Token für Microsoft Advertising erzeugen
   seed-demo               Synthetische Demo-Daten einspielen (DEMO_MODE)
   purge-demo              Demo-Daten löschen
-  sync-revenue [--dry-run]  Excel „Conversions SEA“ lesen, Auftragswert/Umsatz (Schritt A/B) in die Leads übernehmen
+  sync-revenue [--dry-run]  Excel „Conversions SEA“ und Lexoffice (Angebotsnummer) lesen, Auftragswert/Umsatz in die Leads übernehmen
   serve                   Entwicklungsserver starten
 """
 from __future__ import annotations
@@ -115,9 +115,18 @@ def cmd_sync_revenue(args):
     from .connectors import sea_excel
     from .db import SessionLocal, init_db
 
+    from .connectors import lexoffice
+
     init_db()
     with SessionLocal() as s:
-        sea_excel.pull(s, print, dry_run=args.dry_run)
+        if settings.excel_ready:
+            sea_excel.pull(s, print, dry_run=args.dry_run)
+        if settings.lexoffice_ready:
+            lexoffice.pull(s, print, dry_run=args.dry_run)
+        if settings.sea_excel_write and settings.excel_ready:
+            from .connectors import sea_excel_write
+
+            sea_excel_write.push(s, print, dry_run=args.dry_run)
         if args.dry_run:
             s.rollback()
             print("Trockenlauf: nichts gespeichert.")
@@ -135,13 +144,14 @@ def cmd_test_connections(_args):
         except Exception as exc:
             print(f"{name}: FEHLER {exc}")
 
-    from .connectors import google_ads, microsoft_ads, search_console, sea_excel, trello
+    from .connectors import google_ads, lexoffice, microsoft_ads, search_console, sea_excel, trello
 
     check("Google Ads", settings.google_ready, google_ads.test_connection)
     check("Microsoft Ads", settings.ms_ready, microsoft_ads.test_connection)
     check("Trello", settings.trello_ready, trello.test_connection)
     check("Search Console", settings.gsc_ready, search_console.test_connection)
     check("Excel Conversions SEA", settings.excel_ready, sea_excel.test_connection)
+    check("Lexoffice", settings.lexoffice_ready, lexoffice.test_connection)
 
     def openai_check():
         from .llm import client

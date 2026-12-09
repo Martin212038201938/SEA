@@ -5,6 +5,7 @@ Kartenbeschreibung im Format des Kontaktformulars:
 Optionale Zeilen in der Beschreibung, die das Cockpit auswertet:
     Kanal: google|microsoft|organisch|empfehlung|...   (Standard: unbekannt)
     Auftragswert: 7600       Erlös: 1520       Art: erstgespraech|kontaktformular
+    Lexoffice-Kontakt: <Kontakt-ID>    Lexoffice-Angebot: AG0042[, AG0050]   (setzt der Angebots-Skill)
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ DEFAULT_STATUS_MAP = {
     "abgelehnt": "verloren",
 }
 
-_FIELD = re.compile(r"^\s*(vorname|nachname|name|e-?mail|unternehmen|firma|telefon|kanal|auftragswert|wert|erlös|erloes|art|empfangsdatum|termin|service|buchungs-?id|klick-?id|kampagne|landingpage|referrer|suchbegriff|gefunden über|gefunden ueber)\s*:\s*(.+?)\s*$", re.I | re.M)
+_FIELD = re.compile(r"^\s*(vorname|nachname|name|e-?mail|unternehmen|firma|telefon|kanal|auftragswert|wert|erlös|erloes|art|empfangsdatum|termin|service|buchungs-?id|klick-?id|kampagne|landingpage|referrer|suchbegriff|gefunden über|gefunden ueber|lexoffice-?kontakt|lexoffice-?angebot|angebot)\s*:\s*(.+?)\s*$", re.I | re.M)
 
 # Status „ignorieren“ = Liste enthält keine Leads (Ablagen, Verträge, Downloads); solche Karten werden übersprungen.
 IGNORE = "ignorieren"
@@ -149,6 +150,18 @@ def _kind_for(fields: dict[str, str], desc: str, card_name: str = "", channel: s
     return "unbekannt"
 
 
+def _lexoffice_contact(fields: dict[str, str]) -> str:
+    raw = fields.get("lexofficekontakt", "").strip()
+    return raw if re.fullmatch(r"[0-9a-fA-F\-]{8,64}", raw) else ""
+
+
+def _lexoffice_quotes(fields: dict[str, str]) -> str:
+    """„Lexoffice-Angebot:“ hat Vorrang; „Angebot:“ zählt nur, wenn dort Belegnummern stehen (kein Freitext)."""
+    from .lexoffice import parse_numbers
+
+    return ",".join(parse_numbers(fields.get("lexofficeangebot") or fields.get("angebot", "")))[:255]
+
+
 STATUS_RANK = {"gewonnen": 5, "angebot": 4, "kontaktiert": 3, "abgeschlossen": 2, "wiedervorlage": 2, "verloren": 2, "neu": 1}  # abgeschlossen = Liste „Erledigt“, sagt nichts über Gewinn
 KIND_RANK = {"erstgespraech": 4, "angebotsanfrage": 3, "kontaktformular": 2, "unbekannt": 0}
 
@@ -177,6 +190,8 @@ def _candidate(card: dict[str, Any], list_name: str, status: str) -> dict[str, A
         "campaign": fields.get("kampagne", ""),
         "landing_page": fields.get("landingpage", ""),
         "found_via": fields.get("gefunden über") or fields.get("gefunden ueber") or "",
+        "lexoffice_contact_id": _lexoffice_contact(fields),
+        "lexoffice_quotes": _lexoffice_quotes(fields),
         "notes": " ".join(x for x in (card.get("name", ""), f"[Liste: {list_name}]", f"[Termin: {fields['termin']}]" if fields.get("termin") else "") if x),
     }
 
@@ -207,6 +222,11 @@ def merge_duplicates(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
         lead["company"] = next((c["company"] for c in members if c["company"]), "")
         lead["phone"] = next((c["phone"] for c in members if c["phone"]), "")
         lead["found_via"] = next((c["found_via"] for c in members if c.get("found_via")), "")
+        lead["lexoffice_contact_id"] = next((c["lexoffice_contact_id"] for c in members if c.get("lexoffice_contact_id")), "")
+        quotes: list[str] = []
+        for c in members:
+            quotes += [q for q in (c.get("lexoffice_quotes") or "").split(",") if q and q not in quotes]
+        lead["lexoffice_quotes"] = ",".join(quotes)[:255]
         if len(members) > 1:
             lead["notes"] = f"{lead['notes']} [+{len(members) - 1} weitere Karten]"
         out.append(lead)

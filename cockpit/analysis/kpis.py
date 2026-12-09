@@ -400,12 +400,19 @@ def leads_summary(session: Session, start: dt.date, end: dt.date) -> dict[str, A
     rows = session.execute(select(Lead).where(Lead.created_on >= start, Lead.created_on <= end).order_by(Lead.created_on.desc())).scalars().all()
     by_channel: dict[str, dict[str, float]] = {}
     for r in rows:
-        b = by_channel.setdefault(r.channel or "unbekannt", {"leads": 0, "gewonnen": 0, "value": 0.0, "revenue": 0.0})
+        b = by_channel.setdefault(r.channel or "unbekannt", {"leads": 0, "gewonnen": 0, "angebote": 0, "offer_value": 0.0, "value": 0.0, "revenue": 0.0})
         b["leads"] += 1
         if r.status == "gewonnen":
             b["gewonnen"] += 1
+        if (r.offer_value or 0) > 0:
+            b["angebote"] += 1
+        b["offer_value"] += r.offer_value or 0
         b["value"] += r.value or 0
         b["revenue"] += r.revenue or 0
+    for b in by_channel.values():
+        # Abschlussquote nach Wert: angenommener Auftragswert / angebotene Summe (nur Leads mit Lexoffice-Verknüpfung)
+        b["quote_wert"] = round(b["value"] / b["offer_value"], 3) if b["offer_value"] else None
+        b["quote_angebot"] = round(b["angebote"] / b["leads"], 3) if b["leads"] else None
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
@@ -569,5 +576,5 @@ def sea_revenue(session: Session, start: dt.date, end: dt.date, platform: str = 
         "roas_net_revenue": round(revenue / cost, 2) if cost else None,
         "roas_margin": round(margin / cost, 2) if cost else None,
         "close_rate": round(len(won) / len(rows), 3) if rows else None,
-        "leads": [{"column": r.column, "date": r.date.isoformat() if r.date else None, "company": r.company, "name": r.name, "net_revenue": r.net_revenue, "margin": r.margin, "order_value": r.order_value, "order_doc": r.order_doc, "final_revenue": r.final_revenue, "final_doc": r.final_doc, "trello_url": r.trello_url} for r in rows],
+        "leads": [{"column": r.column, "date": r.date.isoformat() if r.date else None, "company": r.company, "name": r.name, "net_revenue": r.net_revenue, "margin": r.margin, "order_value": r.order_value, "order_doc": r.order_doc, "final_revenue": r.final_revenue, "final_doc": r.final_doc, "offer_value": r.offer_value, "offer_doc": r.offer_doc, "trello_url": r.trello_url} for r in rows],
     }
