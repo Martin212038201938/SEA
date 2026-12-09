@@ -123,33 +123,33 @@ def test_apply_priority_and_no_zero_overwrite(session):
 
 def test_mail_only_for_new_google_acceptance(session, monkeypatch):
     from cockpit import config
-    from cockpit.models import Setting
 
     monkeypatch.setattr(config.settings, "revenue_mail_to", ["chris@example.de"])
     monkeypatch.setattr(config.settings, "revenue_mail_channels", ["google"])
     sent = []
     send = lambda subject, body, to=None: sent.append((subject, body, to)) or True
-    session.query(Setting).filter_by(key=lexoffice.NOTIFY_BASELINE_KEY).delete()
-    old = Lead(source="trello", external_id="lexo-old", created_on=dt.date(2026, 9, 1), company="Altkunde", channel="google",
-               value=5000, value_ref="lexoffice:A AG0001")
-    new = Lead(source="trello", external_id="lexo-new", created_on=dt.date(2026, 11, 19), company="Neukunde", channel="google",
-               click_id_type="gclid", click_id="abc", lexoffice_contact_id=K1, lexoffice_quotes="AG0042")
+    # Altfall: nachträglich verknüpft, Angebot längst angenommen → keine Mail
+    alt = Lead(source="trello", external_id="lexo-alt", created_on=dt.date(2026, 9, 1), company="Altkunde", channel="google",
+               lexoffice_contact_id=K1, lexoffice_quotes="AG0042")
+    # neuer Lead: zuerst als Entwurf verknüpft (Angebots-Skill), später angenommen → genau eine Mail
+    neu = Lead(source="trello", external_id="lexo-new", created_on=dt.date(2026, 11, 19), company="Neukunde", channel="google",
+               click_id_type="gclid", click_id="abc", lexoffice_contact_id=K1, lexoffice_quotes="AG0070")
     bing = Lead(source="trello", external_id="lexo-bing", created_on=dt.date(2026, 11, 20), company="Bingkunde", channel="microsoft",
-                lexoffice_contact_id=K1, lexoffice_quotes="AG0050")
-    session.add_all([old, new, bing])
+                lexoffice_contact_id=K1, lexoffice_quotes="AG0070")
+    session.add_all([alt, neu, bing])
     session.flush()
-    # erster Lauf: Grundlinie, nichts wird verschickt, Altes gilt als gemeldet
-    assert lexoffice.notify_accepted(session, [old], send=send) == 0 and not sent and old.accepted_notified_at is not None
     api, _ = fake_api()
     stats = lexoffice.apply(session, api=api)
-    assert {l.company for l in stats["neu_angenommen"]} >= {"Neukunde", "Bingkunde"}
+    assert stats["neu_angenommen"] == [] and alt.value == 7600.0 and neu.lexoffice_checked_at is not None
+    neu.lexoffice_quotes = bing.lexoffice_quotes = "AG0042"  # Entwurf → angenommen (im Test: anderes Angebot)
+    stats = lexoffice.apply(session, api=api)
+    assert {l.company for l in stats["neu_angenommen"]} == {"Neukunde", "Bingkunde"}
     assert lexoffice.notify_accepted(session, stats["neu_angenommen"], send=send) == 1
     assert sent[0][0] == "Neuer Auftrag aus Google Ads: Neukunde" and "7.600,00 €" in sent[0][1] and "Click-ID (gclid)" in sent[0][1]
     assert sent[0][2] == ["chris@example.de"]
-    # nächster Lauf: nichts Neues, keine Mail
     stats = lexoffice.apply(session, api=api)
     assert lexoffice.notify_accepted(session, stats["neu_angenommen"], send=send) == 0 and len(sent) == 1
-    for l in (old, new, bing):
+    for l in (alt, neu, bing):
         session.delete(l)
     session.flush()
 

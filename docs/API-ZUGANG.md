@@ -143,7 +143,8 @@ aus dem Angebot heraus erstellen (Folgebeleg), sonst fehlt die Verknüpfung.
 
 Mail „Neuer Auftrag“: Wird ein Angebot eines Google-Ads-Leads neu angenommen, geht eine Mail an `REVENUE_MAIL_TO`
 (Standard chris@yellow-boat.com), Kanäle über `REVENUE_MAIL_CHANNELS` (Standard google). Jeder Lead wird einmal gemeldet.
-Beim ersten Lauf setzt das Cockpit nur eine Grundlinie: Bereits angenommene Angebote werden nicht nachträglich gemeldet.
+Gemeldet wird nur, was nach der Verknüpfung passiert: Ein Lead, der erst nachträglich mit einem längst angenommenen
+Angebot verknüpft wird (Altfall), löst keine Mail aus.
 
 ## Teil C3: Excel „Conversions SEA“ zellgenau beschreiben
 

@@ -244,6 +244,7 @@ class Lead(Base):
     # Feste Verknüpfung zu Lexoffice (Trello-Zeilen „Lexoffice-Kontakt:“ / „Lexoffice-Angebot:“), gesetzt beim Angebot
     lexoffice_contact_id: Mapped[str] = mapped_column(String(64), default="")
     lexoffice_quotes: Mapped[str] = mapped_column(String(255), default="")  # Angebotsnummern/-IDs, kommagetrennt
+    lexoffice_checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # erster erfolgreicher Lexoffice-Abgleich
     accepted_notified_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # Mail „Angebot angenommen“ verschickt
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     __table_args__ = (UniqueConstraint("source", "external_id"),)

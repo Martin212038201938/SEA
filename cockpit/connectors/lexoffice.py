@@ -170,7 +170,9 @@ def evaluate(api: Api, numbers: list[str], contact_id: str = "") -> LeadResult:
 def apply(session: Session, api: Api | None = None, dry_run: bool = False, log_fn=None) -> dict[str, Any]:
     """Für alle Leads mit Angebotsnummer Angebotssumme, Auftragswert und Umsatz aus Lexoffice setzen; jede Änderung
     wird protokolliert. Werte werden nie durch einen fehlgeschlagenen Abruf gesenkt.
-    stats["neu_angenommen"]: Leads, deren Auftragswert in diesem Lauf von 0 auf einen Betrag gesprungen ist."""
+    stats["neu_angenommen"]: Leads, deren Auftragswert in diesem Lauf von 0 auf einen Betrag gesprungen ist – nur wenn
+    der Lead schon in einem früheren Lauf abgeglichen war. Wird ein alter Lead erst nachträglich verknüpft, ist das kein
+    neuer Auftrag und löst keine Mail aus."""
     log_fn = log_fn or (lambda s: log.info(s))
     api = api or Api()
     stats: dict[str, Any] = {"gesetzt": 0, "geändert": 0, "entfernt": 0, "unverändert": 0, "probleme": 0, "nur-kontakt": 0, "neu_angenommen": []}
@@ -180,6 +182,7 @@ def apply(session: Session, api: Api | None = None, dry_run: bool = False, log_f
         numbers = parse_numbers(lead.lexoffice_quotes)
         if not numbers:
             continue
+        was_checked = lead.lexoffice_checked_at is not None
         try:
             res = evaluate(api, numbers, lead.lexoffice_contact_id)
         except Exception as exc:  # Netz/API-Fehler: Lead überspringen, vorhandene Werte bleiben
@@ -215,8 +218,12 @@ def apply(session: Session, api: Api | None = None, dry_run: bool = False, log_f
             changed = True
         if not changed:
             stats["unverändert"] += 1
-        if value_before <= 0.005 and res.value > 0 and (lead.value_ref or "").startswith("lexoffice:") or (dry_run and value_before <= 0.005 and res.value > 0):
+        if was_checked and value_before <= 0.005 and res.value > 0:
             stats["neu_angenommen"].append(lead)
+        if not dry_run and not was_checked and not res.problems:
+            from ..models import utcnow
+
+            lead.lexoffice_checked_at = utcnow()
         if not dry_run and ((lead.value or 0) > 0 or (lead.revenue or 0) > 0) and lead.status != "gewonnen":
             log_fn(f"Status Lead {lead.id} {lead.company}: {lead.status} → gewonnen (Lexoffice-Beleg)")
             lead.status = "gewonnen"
@@ -224,9 +231,6 @@ def apply(session: Session, api: Api | None = None, dry_run: bool = False, log_f
     if not dry_run:
         session.flush()
     return stats
-
-
-NOTIFY_BASELINE_KEY = "lexoffice_notify_baseline"
 
 
 def _source_text(lead: Lead) -> str:
@@ -237,25 +241,17 @@ def _source_text(lead: Lead) -> str:
 
 def notify_accepted(session: Session, leads: list[Lead], dry_run: bool = False, log_fn=None, send=None) -> int:
     """Mail an Chris, wenn ein Angebot eines Google-Ads-Leads neu angenommen wurde. Jeder Lead wird höchstens einmal
-    gemeldet. Beim allerersten Lauf (Grundlinie) werden die bereits angenommenen Angebote nur vermerkt, nicht gemeldet,
-    damit keine Vergangenheit verschickt wird."""
-    from ..models import Setting, utcnow
+    gemeldet; nachträglich verknüpfte Altfälle kommen hier gar nicht an (siehe apply)."""
+    from ..models import utcnow
     from ..notify import send_mail
 
     log_fn = log_fn or (lambda s: log.info(s))
     send = send or send_mail
-    baseline_done = session.get(Setting, NOTIFY_BASELINE_KEY) is not None
     channels = {c.strip() for c in settings.revenue_mail_channels}
     due = [l for l in leads if (l.channel or "") in channels and l.accepted_notified_at is None]
     if dry_run:
         for l in due:
-            log_fn(f"TROCKENLAUF Mail an {', '.join(settings.revenue_mail_to)} wäre fällig (falls Grundlinie gesetzt): {l.company}")
-        return 0
-    if not baseline_done:
-        for l in session.execute(select(Lead).where(Lead.value > 0, Lead.value_ref.like("lexoffice:%"))).scalars():
-            l.accepted_notified_at = utcnow()
-        session.add(Setting(key=NOTIFY_BASELINE_KEY, value=utcnow().isoformat()))
-        log_fn("Lexoffice-Benachrichtigung: Grundlinie gesetzt, bereits angenommene Angebote werden nicht gemeldet")
+            log_fn(f"TROCKENLAUF Mail an {', '.join(settings.revenue_mail_to)} wäre fällig: {l.company}")
         return 0
     sent = 0
     for l in due:
