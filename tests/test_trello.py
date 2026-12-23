@@ -108,3 +108,12 @@ def test_received_date_and_click_id_precedence():
     assert trello._received_date(f) == _dt.date(2026, 12, 9)
     assert trello._channel_for(f, [], "x", "") == "google"  # Klick-ID schlägt „Kanal: direkt“
     assert trello._channel_for(trello.parse_description("Kanal: organisch"), [], "x", "") == "organisch"
+
+
+def test_self_report_only_as_suspected():
+    f = trello.parse_description("Gefunden über: Google-Suche")
+    assert trello._channel_for(f, [], "x", "") == "google (vermutet)"
+    # mit Einwilligung kennt die Website den Kanal: der gilt
+    assert trello._channel_for(trello.parse_description("Gefunden über: Google-Suche\nKanal: organisch"), [], "x", "") == "organisch"
+    # manuelles Label schlägt die Vermutung
+    assert trello._channel_for(f, ["google"], "x", "") == "google"

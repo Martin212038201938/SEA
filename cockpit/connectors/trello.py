@@ -139,6 +139,14 @@ def _channel_for(fields: dict[str, str], labels: list[str], list_name: str, desc
         return custom[ln]
     if "gclid" in (desc or "").lower() or "google ads" in (desc or "").lower():
         return "google"
+    # Hilfssignal ohne technischen Beleg: Ohne Marketing-Einwilligung schickt die Website weder Klick-ID noch Kanal.
+    # Dann bleibt nur die Selbstauskunft. Sie trennt nicht zwischen Anzeige und organischer Suche, deshalb
+    # „(vermutet)“: eigener Kanal, nicht in der Excel, keine Mail, getrennt ausgewiesen.
+    found = (fields.get("gefunden über") or fields.get("gefunden ueber") or "").lower()
+    if "google" in found:
+        return "google (vermutet)"
+    if "bing" in found or "microsoft" in found:
+        return "microsoft (vermutet)"
     return "unbekannt"
 
 
@@ -218,7 +226,10 @@ def merge_duplicates(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
         lead["card_id"] = first["card_id"]  # stabile Kennung: die älteste Karte
         lead["created_on"] = first["created_on"]
         lead["kind"] = max(members, key=lambda c: KIND_RANK.get(c["kind"], 1))["kind"]
-        lead["channel"] = next((c["channel"] for c in members if c["channel"] != "unbekannt"), "unbekannt")
+        # belegter Kanal vor Vermutung vor „unbekannt“; bei Gleichstand die älteste Karte
+        def _ch_rank(ch: str) -> int:
+            return 0 if ch == "unbekannt" else 1 if ch.endswith("(vermutet)") else 2
+        lead["channel"] = max(members, key=lambda c: _ch_rank(c["channel"]))["channel"]
         lead["value"] = max(c["value"] for c in members)
         lead["revenue"] = max(c["revenue"] for c in members)
         lead["name"] = next((c["name"] for c in members if c["name"]), first["name"])
