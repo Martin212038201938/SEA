@@ -66,15 +66,23 @@ class Workbook:
 
     def used_values(self) -> list[list[Any]]:
         """Werte ab A1 (Leerzeilen/-spalten vor dem benutzten Bereich werden aufgefüllt)."""
-        data = self._get(f"{self.sheet}/usedRange(valuesOnly=true)")
+        return self._grid(self._get(f"{self.sheet}/usedRange(valuesOnly=true)"), "values")
+
+    def used_formulas(self) -> list[list[Any]]:
+        """Formeln ab A1 (bei Zellen ohne Formel steht dort der Wert)."""
+        return self._grid(self._get(f"{self.sheet}/usedRange"), "formulas")
+
+    @staticmethod
+    def _grid(data: dict[str, Any], field: str) -> list[list[Any]]:
         m = re.search(r"!?\$?([A-Z]+)\$?(\d+)", (data.get("address") or "A1").split("!")[-1])
         col0, row0 = (column_index_from_string(m.group(1)), int(m.group(2))) if m else (1, 1)
-        values = data.get("values") or []
+        values = data.get(field) or []
         grid = [[None] * (col0 - 1) + list(row) for row in values]
         return [[None] * (len(grid[0]) if grid else 0) for _ in range(row0 - 1)] + grid
 
-    def set(self, address: str, value: Any) -> None:
-        r = self.client.patch(f"{self.sheet}/range(address='{address}')", json={"values": [[value]]})
+    def set(self, address: str, value: Any, kind: str = "doc") -> None:
+        body = {"formulas": [[value]]} if kind == "formula" else {"values": [[value]]}
+        r = self.client.patch(f"{self.sheet}/range(address='{address}')", json=body)
         r.raise_for_status()
 
 
@@ -105,7 +113,10 @@ def _split_name(name: str) -> tuple[str, str]:
     return (" ".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ((parts[0] if parts else ""), "")
 
 
-def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, Any, str]], list[str]]:
+MARGIN_FORMULA = re.compile(r"^=\$?([A-Z]+)\$?(\d+)\s*\*\s*([\d.,]+)$")
+
+
+def plan(session: Session, grid: list[list[Any]], formulas: list[list[Any]] | None = None) -> tuple[list[tuple[str, str, Any, str]], list[str]]:
     """Welche Zellen sollen gesetzt werden? → ([(Adresse, Beschriftung, Wert, Art)], Hinweise). Rein, ohne Netz."""
     labels = sea_excel.label_rows(grid)
     rows = sea_excel.detect_rows(grid)
@@ -147,6 +158,7 @@ def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, 
             if d and (first_date is None or d < first_date):
                 first_date = d
 
+    lead_cols: set[int] = set(by_short.values()) | set(by_mail.values())
     leads = session.execute(select(Lead).where(Lead.source == "trello").order_by(Lead.created_on, Lead.id)).scalars().all()
     for lead in leads:
         has_lexo = any((getattr(lead, f) or "").startswith("lexoffice:") for f in REF_OF.values())
@@ -166,6 +178,7 @@ def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, 
                     prefix = sea_excel.FIELD_PREFIX.get(key)
                     writes.append((f"{letter}{rows[key]}", f"_{key}", f"{prefix}: {val}" if prefix else val, "doc"))
             notes.append(f"{lead.company or lead.name}: neue Spalte {letter} (Ads-Lead {lead.channel}, {lead.created_on.isoformat()})")
+        lead_cols.add(col)
         if not has_lexo:
             continue
         letter = get_column_letter(col)
@@ -177,6 +190,24 @@ def plan(session: Session, grid: list[list[Any]]) -> tuple[list[tuple[str, str, 
             if not val:
                 continue  # nie 0 oder leer schreiben
             writes.append((f"{letter}{row_for(label, prefix)}", label, val, kind))
+
+    # Margenformel „Erlös“ in jede Lead-Spalte, in der sie fehlt – nach dem Muster der vorhandenen Formel (=B18*0.2)
+    margin_row = labels.get("erlös") or labels.get("erloes")
+    fgrid = formulas or grid
+    if margin_row:
+        pattern = None
+        for c in range(2, max((len(r) for r in fgrid), default=1) + 1):
+            m = MARGIN_FORMULA.match(str(_cell(fgrid, margin_row, c) or "").strip())
+            if m and m.group(1) == get_column_letter(c):
+                pattern = (int(m.group(2)), m.group(3))
+                break
+        if pattern:
+            for c in sorted(lead_cols):
+                if _empty(_cell(fgrid, margin_row, c)) and _empty(_cell(grid, margin_row, c)):
+                    letter = get_column_letter(c)
+                    writes.append((f"{letter}{margin_row}", "_erloes", f"={letter}{pattern[0]}*{pattern[1]}", "formula"))
+        else:
+            notes.append("Erlös-Formel: kein Muster (=B18*0.2) gefunden, fehlende Formeln nicht ergänzt")
     return writes, notes
 
 
@@ -184,7 +215,8 @@ def apply(session: Session, wb: Workbook | Any, dry_run: bool = False, log_fn=No
     log_fn = log_fn or (lambda s: log.info(s))
     prefix = "TROCKENLAUF " if dry_run else ""
     grid = wb.used_values()
-    writes, notes = plan(session, grid)
+    formulas = wb.used_formulas() if hasattr(wb, "used_formulas") else None
+    writes, notes = plan(session, grid, formulas)
     for n in notes:
         log_fn(f"{prefix}Excel: {n}")
     done = {(w.column, w.label): w for w in session.execute(select(ExcelCellWrite)).scalars()}
@@ -192,7 +224,7 @@ def apply(session: Session, wb: Workbook | Any, dry_run: bool = False, log_fn=No
     for address, label, value, kind in writes:
         m = re.match(r"([A-Z]+)(\d+)", address)
         col, row = m.group(1), int(m.group(2))
-        current = _cell(grid, row, column_index_from_string(col))
+        current = _cell(formulas if (kind == "formula" and formulas) else grid, row, column_index_from_string(col))
         key = (col, label if not label.startswith("_") else f"{label}:{row}")
         mine = done.get(key)
         if not _empty(current) and _same(current, value, kind):
@@ -206,7 +238,7 @@ def apply(session: Session, wb: Workbook | Any, dry_run: bool = False, log_fn=No
         stats["geschrieben"] += 1
         if dry_run:
             continue
-        wb.set(address, value)
+        wb.set(address, value, kind) if kind == "formula" else wb.set(address, value)
         if mine:
             mine.value, mine.written_at = str(value), utcnow()
         else:

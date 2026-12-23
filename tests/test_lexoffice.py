@@ -241,3 +241,34 @@ def test_excel_cellwise_rules(session):
         session.delete(l)
     session.query(ExcelCellWrite).delete()
     session.flush()
+
+
+def test_excel_margin_formula_filled(session):
+    from cockpit.connectors import sea_excel_write
+    from cockpit.models import ExcelCellWrite
+
+    session.query(ExcelCellWrite).delete()
+    grid = _excel_grid()
+    grid[18][3] = None  # Spalte D: Formel fehlt (wie K–N in der echten Datei)
+    formulas = [list(r) for r in grid]
+    formulas[18][1], formulas[18][2] = "=B18*0.2", "=C18*0.2"
+
+    class WB(FakeWorkbook):
+        def used_formulas(self):
+            return [list(r) for r in formulas]
+
+        def set(self, address, value, kind="doc"):
+            self.sets.append((address, value, kind))
+
+    neu = Lead(source="trello", external_id="xl-f-neu", created_on=dt.date(2026, 12, 2), name="Anna Muster", company="ASZ", email="a@asz.de", channel="google")
+    session.add(neu)
+    session.flush()
+    wb = WB(grid)
+    sea_excel_write.apply(session, wb)
+    sets = {a: (v, k) for a, v, k in wb.sets}
+    assert sets["D19"] == ("=D18*0.2", "formula")  # fehlende Formel in bestehender Spalte ergänzt
+    assert sets["F19"] == ("=F18*0.2", "formula")  # und in der neuen Spalte
+    assert "B19" not in sets and "C19" not in sets  # vorhandene Formeln bleiben
+    session.delete(neu)
+    session.query(ExcelCellWrite).delete()
+    session.flush()

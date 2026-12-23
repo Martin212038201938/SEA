@@ -39,7 +39,7 @@ DEFAULT_STATUS_MAP = {
     "abgelehnt": "verloren",
 }
 
-_FIELD = re.compile(r"^\s*(vorname|nachname|name|e-?mail|unternehmen|firma|telefon|kanal|auftragswert|wert|erlös|erloes|art|empfangsdatum|termin|service|buchungs-?id|klick-?id|kampagne|landingpage|referrer|suchbegriff|gefunden über|gefunden ueber|lexoffice-?kontakt|lexoffice-?angebot|angebot)\s*:\s*(.+?)\s*$", re.I | re.M)
+_FIELD = re.compile(r"^\s*(vorname|nachname|name|e-?mail|unternehmen|firma|telefon|kanal|auftragswert|wert|erlös|erloes|art|empfangsdatum|empfangen|termin|service|buchungs-?id|klick-?id|kampagne|landingpage|referrer|suchbegriff|gefunden über|gefunden ueber|lexoffice-?kontakt|lexoffice-?angebot|angebot)\s*:\s*(.+?)\s*$", re.I | re.M)
 
 # Status „ignorieren“ = Liste enthält keine Leads (Ablagen, Verträge, Downloads); solche Karten werden übersprungen.
 IGNORE = "ignorieren"
@@ -100,8 +100,9 @@ def _card_created(card_id: str) -> dt.date:
 
 
 def _received_date(fields: dict[str, str]) -> dt.date | None:
-    """„Empfangsdatum: 2026-10-15 09:48 UTC“ aus Kontaktformular-Karten."""
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", fields.get("empfangsdatum", ""))
+    """„Empfangsdatum: 2026-10-15 09:48 UTC“ oder „Empfangen: 2026-12-09T13:29:16Z“ aus Kontaktformular-Karten.
+    Ohne diese Zeile gilt das Anlagedatum der Karte, und das liegt bei nachträglich angelegten Karten oft Tage später."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", fields.get("empfangsdatum") or fields.get("empfangen", ""))
     if not m:
         return None
     try:
@@ -120,14 +121,15 @@ def _click_id(fields: dict[str, str]) -> tuple[str, str]:
 
 
 def _channel_for(fields: dict[str, str], labels: list[str], list_name: str, desc: str) -> str:
-    explicit = fields.get("kanal", "").lower()
-    if explicit:
-        return {"bing": "microsoft", "direkt": "direkt"}.get(explicit, explicit)
+    # Eine Klick-ID ist der härteste Beleg für einen Anzeigenklick und schlägt das Formularfeld „Kanal“
     kind, _ = _click_id(fields)
     if kind in ("gclid", "gbraid", "wbraid"):
         return "google"
     if kind == "msclkid":
         return "microsoft"
+    explicit = fields.get("kanal", "").lower()
+    if explicit:
+        return {"bing": "microsoft", "direkt": "direkt"}.get(explicit, explicit)
     for l in labels:
         if l in ("google", "microsoft", "bing", "organisch", "empfehlung", "linkedin", "seminarmarkt"):
             return "microsoft" if l == "bing" else l
@@ -137,6 +139,14 @@ def _channel_for(fields: dict[str, str], labels: list[str], list_name: str, desc
         return custom[ln]
     if "gclid" in (desc or "").lower() or "google ads" in (desc or "").lower():
         return "google"
+    # Hilfssignal ohne technischen Beleg: Ohne Marketing-Einwilligung schickt die Website weder Klick-ID noch Kanal.
+    # Dann bleibt nur die Selbstauskunft. Sie trennt nicht zwischen Anzeige und organischer Suche, deshalb
+    # „(vermutet)“: eigener Kanal, nicht in der Excel, keine Mail, getrennt ausgewiesen.
+    found = (fields.get("gefunden über") or fields.get("gefunden ueber") or "").lower()
+    if "google" in found:
+        return "google (vermutet)"
+    if "bing" in found or "microsoft" in found:
+        return "microsoft (vermutet)"
     return "unbekannt"
 
 
@@ -216,7 +226,10 @@ def merge_duplicates(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
         lead["card_id"] = first["card_id"]  # stabile Kennung: die älteste Karte
         lead["created_on"] = first["created_on"]
         lead["kind"] = max(members, key=lambda c: KIND_RANK.get(c["kind"], 1))["kind"]
-        lead["channel"] = next((c["channel"] for c in members if c["channel"] != "unbekannt"), "unbekannt")
+        # belegter Kanal vor Vermutung vor „unbekannt“; bei Gleichstand die älteste Karte
+        def _ch_rank(ch: str) -> int:
+            return 0 if ch == "unbekannt" else 1 if ch.endswith("(vermutet)") else 2
+        lead["channel"] = max(members, key=lambda c: _ch_rank(c["channel"]))["channel"]
         lead["value"] = max(c["value"] for c in members)
         lead["revenue"] = max(c["revenue"] for c in members)
         lead["name"] = next((c["name"] for c in members if c["name"]), first["name"])

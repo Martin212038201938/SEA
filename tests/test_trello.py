@@ -100,3 +100,20 @@ def test_fields_in_one_line_and_bullets():
     assert g["kanal"] == "google" and trello._click_id(g) == ("gclid", "EAIa_x-1")
     # ein Pipe-Zeichen im Freitext ohne folgendes Feld bleibt unangetastet
     assert trello.parse_description("Unternehmen: A | B GmbH")["unternehmen"] == "A | B GmbH"
+
+
+def test_received_date_and_click_id_precedence():
+    f = trello.parse_description("Empfangen: 2026-12-09T13:29:16Z\nKanal: direkt\nKlick-ID: gclid=abc")
+    import datetime as _dt
+    assert trello._received_date(f) == _dt.date(2026, 12, 9)
+    assert trello._channel_for(f, [], "x", "") == "google"  # Klick-ID schlägt „Kanal: direkt“
+    assert trello._channel_for(trello.parse_description("Kanal: organisch"), [], "x", "") == "organisch"
+
+
+def test_self_report_only_as_suspected():
+    f = trello.parse_description("Gefunden über: Google-Suche")
+    assert trello._channel_for(f, [], "x", "") == "google (vermutet)"
+    # mit Einwilligung kennt die Website den Kanal: der gilt
+    assert trello._channel_for(trello.parse_description("Gefunden über: Google-Suche\nKanal: organisch"), [], "x", "") == "organisch"
+    # manuelles Label schlägt die Vermutung
+    assert trello._channel_for(f, ["google"], "x", "") == "google"
